@@ -8,6 +8,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 import os
 import re
+import threading
+from collections import OrderedDict
 from pathlib import Path
 import shutil
 import random
@@ -17,7 +19,8 @@ from PIL import Image, ImageTk, ImageDraw
 from config import (
     DARK_BG, DARK_FG, DARK_ENTRY_BG, DARK_BUTTON_BG, DARK_BUTTON_FG,
     DARK_CONTAINER_BG, DARK_HIGHLIGHT, DEFAULT_WINDOW_WIDTH, DEFAULT_WINDOW_HEIGHT,
-    IMAGE_EXTENSIONS
+    IMAGE_EXTENSIONS, COMPARE_CACHE_BUDGET, COMPARE_WORKERS,
+    COMPARE_RESIZE_DEBOUNCE_MS, COMPARE_POLL_MS, COMPARE_MIN_CANVAS
 )
 from panel import ImagePanel
 from utils import fill_image_with_background, crop_to_square, crop_to_region, generate_renamed_filename, get_image_files, stitch_pair_preview, prepare_for_tk
@@ -39,6 +42,7 @@ class ImagePairToolGUI:
         self.export_disabled = False
         self.ask_export_options = tk.BooleanVar(value=False)  # 默认不勾选，导出时不询问处理选项
         self.preview_var = tk.BooleanVar(value=False)  # 导出时生成配对预览拼接图
+        self.only_marked_var = tk.BooleanVar(value=False)  # 批量导出时只导出被手动标记的配对
         self.pair_format_var = tk.BooleanVar(value=False)  # 导出为 start/end 格式：N_start / N_end 直接存入输出文件夹（不勾选则导出 control/target）
         self.crop_var = tk.BooleanVar(value=False)  # 使用手动裁剪区域
         self._crop_region = None  # 相对比例 (x0, y0, x1, y1)，0~1
@@ -58,6 +62,9 @@ class ImagePairToolGUI:
         # 全屏模式状态
         self.is_fullscreen = False
 
+        # 手动标记的配对：{(左文件夹, 左文件名, 右文件夹, 右文件名)}
+        self.marked_pairs = set()
+
         # 对比模式状态
         self.compare_mode = False
         self._compare_img_left = None
@@ -67,6 +74,24 @@ class ImagePairToolGUI:
         self._compare_divider = 0
         self._compare_photo = None
         self._compare_dragging = False
+
+        # 对比模式异步渲染：先用面板缩略图立即占位，高分辨率图在后台生成
+        self._compare_executor = ThreadPoolExecutor(
+            max_workers=COMPARE_WORKERS, thread_name_prefix="compare")
+        self._compare_lock = threading.Lock()
+        self._compare_cache = OrderedDict()  # (path, mtime, size, w, h) -> (img, bytes)
+        self._compare_cache_bytes = 0
+        self._compare_pending = []           # 待完成的高清渲染请求
+        self._compare_pump_job = None
+        self._compare_seq = 0
+        self._compare_render_key = None
+        self._compare_shown_key = None    # 当前画布上显示的图片对
+        self._compare_resize_job = None
+        self._compare_refresh_job = None
+        self._compare_last_canvas = (0, 0)
+
+        # 关闭窗口时取消后台任务，避免预热拖慢退出
+        self.root.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def setup_dark_mode(self):
         """设置深色模式"""
@@ -287,9 +312,14 @@ class ImagePairToolGUI:
         self.root.bind_all('<KeyPress-KP_Up>', lambda e: self._on_arrow_key('prev'))
         self.root.bind_all('<KeyPress-KP_Down>', lambda e: self._on_arrow_key('next'))
 
-        # 左右键：对比模式下微调中线位置
-        self.root.bind_all('<KeyPress-Left>', lambda e: self._on_compare_divider_key(-0.03))
-        self.root.bind_all('<KeyPress-Right>', lambda e: self._on_compare_divider_key(0.03))
+        # 左右键：标记 / 取消标记当前配对（两种模式下都可用）
+        self.root.bind_all('<KeyPress-Left>', lambda e: self._on_left_right_key(-1))
+        self.root.bind_all('<KeyPress-Right>', lambda e: self._on_left_right_key(1))
+        self.root.bind_all('<KeyPress-KP_Left>', lambda e: self._on_left_right_key(-1))
+        self.root.bind_all('<KeyPress-KP_Right>', lambda e: self._on_left_right_key(1))
+        # 对比模式下用 Shift+左右键微调中线，避免和标记快捷键冲突
+        self.root.bind_all('<Shift-KeyPress-Left>', lambda e: self._on_compare_divider_key(-0.03))
+        self.root.bind_all('<Shift-KeyPress-Right>', lambda e: self._on_compare_divider_key(0.03))
 
         # Backspace: 同步删除（智能确认）
         self.root.bind_all('<KeyPress-BackSpace>', lambda e: self._on_backspace_key())
@@ -334,6 +364,80 @@ class ImagePairToolGUI:
         else:
             self.sync_next_image()
         return "break"
+
+    # ── 手动标记当前配对（← 标记 / → 取消） ──
+
+    def _on_left_right_key(self, direction):
+        """左右键入口：标记 / 取消标记当前配对"""
+        if self._dialog_open:
+            return
+        if self._is_text_input_focused():
+            return  # 焦点在输入框时左右键用于移动光标
+        if direction < 0:
+            self.mark_current_pair()
+        else:
+            self.unmark_current_pair()
+        return "break"
+
+    @staticmethod
+    def _folder_key(folder):
+        return os.path.normcase(os.path.abspath(folder)) if folder else ""
+
+    def _current_pair_key(self):
+        """当前显示的配对：(左文件夹, 左文件名, 右文件夹, 右文件名)"""
+        if not self.left_panel.image_files or not self.right_panel.image_files:
+            return None
+        left_path = self.left_panel.get_current_image_path()
+        right_path = self.right_panel.get_current_image_path()
+        if not left_path or not right_path:
+            return None
+        return (self._folder_key(self.left_panel.folder_path.get()),
+                Path(left_path).name,
+                self._folder_key(self.right_panel.folder_path.get()),
+                Path(right_path).name)
+
+    def _marked_names_for_current_folders(self):
+        """当前左右文件夹下已标记的 (左文件名, 右文件名) 集合"""
+        left_key = self._folder_key(self.left_panel.folder_path.get())
+        right_key = self._folder_key(self.right_panel.folder_path.get())
+        return {(l, r) for (fk_l, l, fk_r, r) in self.marked_pairs
+                if fk_l == left_key and fk_r == right_key}
+
+    def _refresh_mark_highlights(self):
+        """把标记状态同步到两侧列表颜色（按文件夹隔离，换文件夹自动失效）"""
+        left_key = self._folder_key(self.left_panel.folder_path.get())
+        right_key = self._folder_key(self.right_panel.folder_path.get())
+        left_names = {l for (fk_l, l, fk_r, r) in self.marked_pairs if fk_l == left_key}
+        right_names = {r for (fk_l, l, fk_r, r) in self.marked_pairs if fk_r == right_key}
+        self.left_panel.set_marked_images(left_names)
+        self.right_panel.set_marked_images(right_names)
+
+    def mark_current_pair(self):
+        """标记当前显示的图片对"""
+        key = self._current_pair_key()
+        if key is None:
+            self.status_label.config(text="两侧都有图片时才能标记配对")
+            return
+        self.marked_pairs.add(key)
+        self._refresh_mark_highlights()
+        count = len(self._marked_names_for_current_folders())
+        self.status_label.config(
+            text=f"✓ 已标记当前配对（当前文件夹共 {count} 对）| ← 标记 / → 取消")
+
+    def unmark_current_pair(self):
+        """取消标记当前显示的图片对"""
+        key = self._current_pair_key()
+        if key is None:
+            self.status_label.config(text="两侧都有图片时才能标记配对")
+            return
+        if key not in self.marked_pairs:
+            self.status_label.config(text="当前配对未标记（← 标记 / → 取消）")
+            return
+        self.marked_pairs.discard(key)
+        self._refresh_mark_highlights()
+        count = len(self._marked_names_for_current_folders())
+        self.status_label.config(
+            text=f"✓ 已取消标记当前配对（当前文件夹共 {count} 对）")
 
     def _on_compare_divider_key(self, delta):
         """对比模式下左右键微调中线"""
@@ -439,9 +543,13 @@ class ImagePairToolGUI:
             self.compare_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True,
                                      in_=self.main_frame)
             self.compare_btn.config(bg=DARK_HIGHLIGHT if self.dark_mode else "#0078d4", fg="white")
-            self.status_label.config(text="对比模式 (中线跟随鼠标，← → 微调)")
-            self.root.after(150, self._refresh_compare_view)
+            self.status_label.config(text="对比模式 (中线跟随鼠标，Shift+← → 微调；← 标记 / → 取消)")
+            self._schedule_compare_refresh(150)
         else:
+            # 退出对比模式：丢弃在途的高清渲染结果
+            self._compare_seq += 1
+            self._compare_render_key = None
+            self._cancel_compare_jobs()
             self.compare_frame.pack_forget()
             self.left_preview_frame.pack(side=tk.LEFT, fill=tk.BOTH, expand=True,
                                          padx=(0, 1), in_=self.main_frame)
@@ -455,36 +563,224 @@ class ImagePairToolGUI:
 
     # ── 对比模式渲染 ──
 
-    def _refresh_compare_view(self):
-        """加载左右当前图片，缩放到画布大小并渲染对比视图"""
+    # ── 对比模式异步渲染 ──
+
+    def _schedule_compare_refresh(self, delay=10):
+        """合并多次刷新请求（左右面板各触发一次），避免重复解码"""
         if not self.compare_mode:
             return
+        if self._compare_refresh_job is not None:
+            try:
+                self.root.after_cancel(self._compare_refresh_job)
+            except tk.TclError:
+                pass
+        self._compare_refresh_job = self.root.after(delay, self._refresh_compare_view)
+
+    def _cancel_compare_jobs(self):
+        for attr in ('_compare_refresh_job', '_compare_resize_job'):
+            job = getattr(self, attr)
+            if job is not None:
+                try:
+                    self.root.after_cancel(job)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
+
+    @staticmethod
+    def _compare_cache_key(path, stat_result, disp_w, disp_h):
+        return (path, stat_result.st_mtime_ns, stat_result.st_size, disp_w, disp_h)
+
+    def _compare_cache_get(self, key):
+        with self._compare_lock:
+            entry = self._compare_cache.get(key)
+            if entry is not None:
+                self._compare_cache.move_to_end(key)
+            return entry
+
+    def _compare_cache_put(self, key, img):
+        nbytes = img.width * img.height * 3
+        with self._compare_lock:
+            old = self._compare_cache.pop(key, None)
+            if old is not None:
+                self._compare_cache_bytes -= old[1]
+            self._compare_cache[key] = (img, nbytes)
+            self._compare_cache_bytes += nbytes
+            while self._compare_cache_bytes > COMPARE_CACHE_BUDGET and self._compare_cache:
+                oldest = next(iter(self._compare_cache))
+                _, size = self._compare_cache.pop(oldest)
+                self._compare_cache_bytes -= size
+
+    def _refresh_compare_view(self):
+        """对比视图入口（主线程，只做轻量工作）：先用面板缩略图占位，高清图后台渲染"""
+        self._compare_refresh_job = None
+        self._compare_resize_job = None
+        if not self.compare_mode:
+            return
+
         left_path = self.left_panel.get_current_image_path()
         right_path = self.right_panel.get_current_image_path()
 
         if not left_path or not right_path:
-            self.compare_canvas.delete("all")
+            self._clear_compare_view()
             return
 
-        img_left = Image.open(left_path)
-        img_right = Image.open(right_path)
+        cw = self.compare_canvas.winfo_width()
+        ch = self.compare_canvas.winfo_height()
+        if cw <= 1 or ch <= 1:
+            # 画布还没完成布局，稍后重试
+            self._schedule_compare_refresh(COMPARE_RESIZE_DEBOUNCE_MS)
+            return
+        cw = max(cw, COMPARE_MIN_CANVAS)
+        ch = max(ch, COMPARE_MIN_CANVAS)
 
-        cw = max(self.compare_canvas.winfo_width(), 100)
-        ch = max(self.compare_canvas.winfo_height(), 100)
+        try:
+            left_stat = os.stat(left_path)
+            right_stat = os.stat(right_path)
+        except OSError:
+            self._clear_compare_view()
+            return
 
-        max_w = max(img_left.width, img_right.width)
-        max_h = max(img_left.height, img_right.height)
+        key = (left_path, left_stat.st_mtime_ns, left_stat.st_size,
+               right_path, right_stat.st_mtime_ns, right_stat.st_size, cw, ch)
+
+        # 这一对图片已经在渲染 / 已渲染：只补一个占位图（如果面板刚刚才显示好）
+        if key == self._compare_render_key:
+            if self._compare_shown_key != key:
+                self._build_compare_placeholder(left_path, right_path, cw, ch, key)
+            return
+        for rec in self._compare_pending:
+            if rec['key'] == key:
+                return
+
+        self._compare_render_key = key
+        self._compare_seq += 1
+        seq = self._compare_seq
+
+        # 立即用两侧面板已经解码好的缩略图拼一个占位图，保证切换不卡
+        self._build_compare_placeholder(left_path, right_path, cw, ch, key)
+        if self._compare_shown_key != key:
+            # 面板还没切到新图，先清空画布，避免继续显示上一对造成误判
+            self.compare_canvas.delete("all")
+
+        # 后台渲染高分辨率版本，完成后替换占位图
+        record = {'seq': seq, 'key': key, 'future': None}
+        self._compare_pending.append(record)
+        record['future'] = self._compare_executor.submit(
+            self._compare_render_task, left_path, right_path,
+            left_stat, right_stat, cw, ch)
+        self._start_compare_pump()
+
+    def _build_compare_placeholder(self, left_path, right_path, cw, ch, key):
+        """用面板已解码的缩略图立即拼一个占位图（主线程，几十毫秒内完成）"""
+        if self._compare_shown_key == key:
+            return True
+        left_info = self.left_panel.get_displayed_info()
+        right_info = self.right_panel.get_displayed_info()
+        if not (left_info and right_info and left_info['path'] == left_path
+                and right_info['path'] == right_path):
+            return False
+
+        lw, lh = left_info['orig_size']
+        rw, rh = right_info['orig_size']
+        max_w = max(lw, rw)
+        max_h = max(lh, rh)
         scale = min(cw / max_w, ch / max_h, 1.0)
-        disp_w = int(max_w * scale)
-        disp_h = int(max_h * scale)
+        disp_w = max(1, int(max_w * scale))
+        disp_h = max(1, int(max_h * scale))
 
-        self._compare_img_left = img_left.resize((disp_w, disp_h), Image.LANCZOS)
-        self._compare_img_right = img_right.resize((disp_w, disp_h), Image.LANCZOS)
+        self._compare_img_left = left_info['img'].resize(
+            (disp_w, disp_h), Image.BILINEAR).convert('RGB')
+        self._compare_img_right = right_info['img'].resize(
+            (disp_w, disp_h), Image.BILINEAR).convert('RGB')
         self._compare_disp_w = disp_w
         self._compare_disp_h = disp_h
         self._compare_divider = disp_w // 2
-
+        self._compare_shown_key = key
         self._render_compare_composite()
+        return True
+
+    def _clear_compare_view(self):
+        self._compare_seq += 1
+        self._compare_render_key = None
+        self._compare_shown_key = None
+        self._compare_img_left = None
+        self._compare_img_right = None
+        self._compare_disp_w = 0
+        self._compare_disp_h = 0
+        self.compare_canvas.delete("all")
+
+    def _render_compare_side(self, path, stat_result, disp_w, disp_h):
+        """后台线程：生成单侧对比图（不碰 Tk）"""
+        key = self._compare_cache_key(path, stat_result, disp_w, disp_h)
+        entry = self._compare_cache_get(key)
+        if entry is not None:
+            return entry[0]
+        with Image.open(path) as im:
+            if getattr(im, 'format', None) == 'JPEG':
+                try:
+                    im.draft('RGB', (disp_w, disp_h))
+                except Exception:
+                    pass
+            img = im.convert('RGB')
+            gap = 2.0 if max(disp_w / img.width, disp_h / img.height) < 1.0 else None
+            img = img.resize((disp_w, disp_h), Image.LANCZOS, reducing_gap=gap)
+            img = img.copy()
+        self._compare_cache_put(key, img)
+        return img
+
+    def _compare_render_task(self, left_path, right_path, left_stat, right_stat, cw, ch):
+        """后台线程：按原尺寸计算显示尺寸并渲染两侧高清图"""
+        try:
+            with Image.open(left_path) as im:
+                lw, lh = im.size
+            with Image.open(right_path) as im:
+                rw, rh = im.size
+            max_w = max(lw, rw)
+            max_h = max(lh, rh)
+            scale = min(cw / max_w, ch / max_h, 1.0)
+            disp_w = max(1, int(max_w * scale))
+            disp_h = max(1, int(max_h * scale))
+            left_img = self._render_compare_side(left_path, left_stat, disp_w, disp_h)
+            right_img = self._render_compare_side(right_path, right_stat, disp_w, disp_h)
+            return {'disp_w': disp_w, 'disp_h': disp_h,
+                    'left': left_img, 'right': right_img, 'error': None}
+        except Exception as e:
+            return {'error': str(e)}
+
+    def _start_compare_pump(self):
+        if self._compare_pump_job is None:
+            self._compare_pump_job = self.root.after(
+                COMPARE_POLL_MS, self._pump_compare_results)
+
+    def _pump_compare_results(self):
+        self._compare_pump_job = None
+        keep = []
+        for rec in self._compare_pending:
+            if not rec['future'].done():
+                keep.append(rec)
+                continue
+            try:
+                result = rec['future'].result()
+            except Exception as e:
+                result = {'error': str(e)}
+            if rec['seq'] != self._compare_seq or not self.compare_mode:
+                continue
+            if result.get('error'):
+                self.status_label.config(text=f"对比渲染失败：{result['error']}")
+                continue
+            self._compare_img_left = result['left']
+            self._compare_img_right = result['right']
+            self._compare_disp_w = result['disp_w']
+            self._compare_disp_h = result['disp_h']
+            self._compare_shown_key = rec['key']
+            self._compare_divider = max(
+                10, min(self._compare_disp_w - 10,
+                        self._compare_divider or self._compare_disp_w // 2))
+            self._render_compare_composite()
+        self._compare_pending = keep
+        if keep:
+            self._compare_pump_job = self.root.after(
+                COMPARE_POLL_MS, self._pump_compare_results)
 
     def _render_compare_composite(self):
         """使用 PIL 拼接左右图并绘制中线和手柄"""
@@ -546,13 +842,43 @@ class ImagePairToolGUI:
         self._compare_dragging = False
 
     def _on_compare_canvas_resize(self, event):
-        if self.compare_mode and self._compare_img_left:
-            self._refresh_compare_view()
+        """对比画布尺寸变化：防抖后重新渲染，避免拖动窗口时反复解码"""
+        if not self.compare_mode:
+            return
+        size = (event.width, event.height)
+        if size == self._compare_last_canvas:
+            return
+        self._compare_last_canvas = size
+        if self._compare_resize_job is not None:
+            try:
+                self.root.after_cancel(self._compare_resize_job)
+            except tk.TclError:
+                pass
+        self._compare_resize_job = self.root.after(
+            COMPARE_RESIZE_DEBOUNCE_MS, self._refresh_compare_view)
 
     def _on_pair_changed(self):
-        """图片切换后刷新对比视图"""
+        """图片切换后刷新对比视图（合并左右面板的两次通知，异步渲染）"""
         if self.compare_mode:
-            self._refresh_compare_view()
+            self._schedule_compare_refresh(10)
+
+    def on_close(self):
+        """关闭窗口：取消后台任务后退出"""
+        self._compare_seq += 1
+        self._cancel_compare_jobs()
+        if self._compare_pump_job is not None:
+            try:
+                self.root.after_cancel(self._compare_pump_job)
+            except tk.TclError:
+                pass
+            self._compare_pump_job = None
+        for panel in (self.left_panel, self.right_panel):
+            panel.shutdown()
+        try:
+            self._compare_executor.shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+        self.root.destroy()
 
     def enable_export_button(self):
         """恢复导出按钮为可点击状态"""
@@ -764,6 +1090,7 @@ class ImagePairToolGUI:
                 self._delete_related_txt(left_path)
                 self.left_panel.image_files.pop(self.left_panel.current_index)
                 self.left_panel.listbox.delete(self.left_panel.current_index)
+                self.left_panel.notify_files_changed(left_name)
                 if self.left_panel.current_index >= len(self.left_panel.image_files):
                     self.left_panel.current_index = max(0, len(self.left_panel.image_files) - 1)
                 if self.left_panel.image_files:
@@ -782,6 +1109,7 @@ class ImagePairToolGUI:
                 self._delete_related_txt(right_path)
                 self.right_panel.image_files.pop(self.right_panel.current_index)
                 self.right_panel.listbox.delete(self.right_panel.current_index)
+                self.right_panel.notify_files_changed(right_name)
                 if self.right_panel.current_index >= len(self.right_panel.image_files):
                     self.right_panel.current_index = max(0, len(self.right_panel.image_files) - 1)
                 if self.right_panel.image_files:
@@ -841,8 +1169,11 @@ class ImagePairToolGUI:
             messagebox.showerror("错误", f"覆盖失败：{str(e)}")
             self.status_label.config(text="覆盖失败")
 
-    def _show_export_config_dialog(self):
-        """弹出导出配置对话框，返回配置字典或 None（用户取消）"""
+    def _show_export_config_dialog(self, show_marked_option=False):
+        """弹出导出配置对话框，返回配置字典或 None（用户取消）
+
+        show_marked_option: 批量导出时显示“仅导出已标记配对”选项
+        """
         self._dialog_open = True
         dialog = tk.Toplevel(self.root)
         dialog.title("导出配置")
@@ -857,6 +1188,9 @@ class ImagePairToolGUI:
         size_mode = tk.IntVar(value=1)   # 0=较小值, 1=裁剪, 2=填充, 3=指定分辨率
         rename_mode = tk.IntVar(value=1)  # 0=原名, 1=序号
         shuffle_var = tk.BooleanVar(value=False)
+        marked_count = getattr(self, '_pending_marked_count', 0)
+        # 没有标记时不要默认勾选，避免一打开就导出 0 对
+        marked_only = tk.BooleanVar(value=self.only_marked_var.get() and marked_count > 0)
         portrait_crop = tk.StringVar(value="top")
         landscape_crop = tk.StringVar(value="center")
         rotate_var = tk.BooleanVar(value=False)
@@ -959,9 +1293,32 @@ class ImagePairToolGUI:
         label("数据增强", bold=True)
         checkbox("每个图片对导出4个旋转版本（0°/90°/180°/270°）", rotate_var)
 
-        tk.Label(body, text=f"共 {self._pending_export_count} 对图片",
-                 bg=bg, fg=DARK_HIGHLIGHT if self.dark_mode else "#0078d4",
-                 font=("", 10, "bold")).pack(pady=(12, 8), anchor="w")
+        if show_marked_option:
+            label("导出范围", bold=True)
+            marked_check = tk.Checkbutton(
+                body,
+                text=f"仅导出已手动标记的配对（当前已标记 {marked_count} 对，← 标记 / → 取消）",
+                variable=marked_only,
+                bg=bg, fg=fg, selectcolor=bg, anchor="w")
+            marked_check.pack(fill=tk.X, padx=(16, 0), pady=1)
+            if marked_count == 0:
+                tk.Label(body, text="提示：先用 ← 标记需要导出的配对",
+                         bg=bg, fg="#888888" if self.dark_mode else "#666666",
+                         anchor="w").pack(fill=tk.X, padx=(32, 0), pady=(0, 2))
+
+        total_count = self._pending_export_count
+        count_label = tk.Label(body, text="",
+                               bg=bg, fg=DARK_HIGHLIGHT if self.dark_mode else "#0078d4",
+                               font=("", 10, "bold"))
+        count_label.pack(pady=(12, 8), anchor="w")
+
+        def update_count(*_):
+            count = marked_count if (show_marked_option and marked_only.get()) else total_count
+            count_label.config(text=f"将导出 {count} 对图片")
+
+        if show_marked_option:
+            marked_only.trace_add("write", update_count)
+        update_count()
 
         btn_frame = tk.Frame(dialog, bg=bg)
         btn_frame.pack(pady=(0, 12))
@@ -1012,6 +1369,9 @@ class ImagePairToolGUI:
             result["text_content"] = text_input.get("1.0", "end-1c").strip() if text_input else ""
             result["crop_region"] = self._crop_region if self.crop_var.get() else None
             result["crop_ratio"] = self._crop_ratio if self.crop_var.get() else None
+            result["only_marked"] = marked_only.get() if show_marked_option else False
+            if show_marked_option:
+                self.only_marked_var.set(result["only_marked"])
             dialog.destroy()
 
         def on_cancel():
@@ -1306,11 +1666,25 @@ class ImagePairToolGUI:
 
         from utils import crop_to_square
 
-        # 显示导出配置对话框
-        self._pending_export_count = len(start_end_pairs) if start_end_pairs else len(common_pairs)
-        cfg = self._show_export_config_dialog()
+        # 显示导出配置对话框（批量导出可勾选“仅导出已标记配对”）
+        all_pairs = start_end_pairs if start_end_pairs else common_pairs
+        self._pending_export_count = len(all_pairs)
+        marked_names = self._marked_names_for_current_folders()
+        self._pending_marked_count = sum(1 for p in all_pairs if p in marked_names)
+        cfg = self._show_export_config_dialog(show_marked_option=True)
         if not cfg:
             return
+
+        # 只导出被手动标记的配对（← 标记 / → 取消）
+        if cfg.get("only_marked"):
+            common_pairs = [p for p in common_pairs if p in marked_names]
+            start_end_pairs = [p for p in start_end_pairs if p in marked_names]
+            if not common_pairs and not start_end_pairs:
+                messagebox.showinfo(
+                    "提示",
+                    "当前文件夹没有已标记的配对可导出。\n"
+                    "先用 ← 标记配对，再重新执行一键自动配对。")
+                return
 
         fill_ratio = cfg["fill_ratio"]
         portrait_crop = cfg.get("portrait_crop", "top")
