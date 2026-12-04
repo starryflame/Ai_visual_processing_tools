@@ -12,6 +12,7 @@ ComfyUI 批量动漫转写实 · 共享处理核心
     output/target/<主文件名>.<扩展名>   ComfyUI 生成的图片（原样写入字节）
 """
 
+import hashlib
 import json
 import os
 import random
@@ -35,11 +36,12 @@ DEFAULT_PRESETS = [
 ]
 
 
-def list_input_images(folder):
+def list_input_images(folder, shuffle=False):
     """按稳定顺序列出输入图片。
 
-    排序规则与旧版桌面工具一致（直接 sorted），保证历史断点索引
-    仍然指向同一张图。
+    默认与旧版桌面工具一致（直接 sorted），保证历史断点索引仍然
+    指向同一张图。shuffle=True 时按文件名哈希做固定乱序：同一批
+    文件无论何时运行都是完全相同的一串顺序，与随机种子/系统无关。
     """
     if not folder:
         return []
@@ -53,6 +55,11 @@ def list_input_images(folder):
             continue
         if (Path(folder) / name).is_file():
             out.append(name)
+    if shuffle:
+        return sorted(out, key=lambda name: (
+            hashlib.sha256(name.lower().encode("utf-8")).hexdigest(),
+            name.lower(),
+        ))
     return sorted(out)
 
 
@@ -61,43 +68,68 @@ class ComfyUIBatchProcessor:
 
     # 工作流配置：定义每个工作流的节点 ID 映射
     WORKFLOW_CONFIGS = {
-        "Qwen2.1_漫转写实真人": {
-            # Qwen Image 2.1 图像编辑工作流，LoRA 仅扫描 J:\models\loras\qwenimage2.1
-            "file": "image_qwen_image_2_1_image_edit.json",
-            "load_image_node": "470",
-            "prompt_node": "493",
-            "resize_node": "480",
-            "seed_node": "489",
-            "steps_node": "489",
-            "cfg_node": "489",
-            "has_lora": True,
-            "lora_node": "498",
-            "lora_search_subdir": r"qwenimage2.1",
-            "lora_default": r"qwenimage2.1\anime2real4_c1-st5000.safetensors",
-        },
         "Qwen2.1_无LoRA": {
-            # 与上一条同一工作流，但去掉了 LoRA 节点（494），直接用底模
-            "file": "image_qwen_image_2_1_image_edit_no_lora.json",
-            "load_image_node": "470",
-            "prompt_node": "493",
-            "resize_node": "480",
-            "seed_node": "489",
-            "steps_node": "489",
-            "cfg_node": "489",
+            # Qwen Image 2.1 无 LoRA 编辑工作流，直接用底模
+            # 采用 SamplerCustom + ManualSigmas 自定义采样：没有 steps 输入
+            # （步数由 sigmas 决定），种子字段为 noise_seed
+            "file": "qwen image2.1无lora编辑.json",
+            "load_image_node": "489",
+            "prompt_node": "471",
+            "resolution_node": "471",
+            "resize_node": "499",
+            "seed_node": "497",
+            "seed_input": "noise_seed",
             "has_lora": False,
             "has_checkpoint": False,
         },
+        "Qwen2.1_Turbo自定义采样": {
+            # Qwen Image 2.1 Turbo 图生图，SamplerCustom + ManualSigmas
+            # 自定义采样：没有 steps 输入（步数由 sigmas 决定），
+            # 种子字段为 noise_seed
+            "file": "Qwen+image+2.1+turbo图生图+自定义采样.json",
+            "load_image_node": "489",
+            "prompt_node": "471",
+            "resolution_node": "471",
+            "resize_node": "499",
+            "seed_node": "497",
+            "seed_input": "noise_seed",
+            "has_lora": True,
+            "lora_node": "498",
+            "lora_search_subdir": r"qwenimage2.1",
+            "lora_default": (
+                r"qwenimage2.1\好看人脸\大头\a2r6\a2r6_c1-st5000.safetensors"),
+        },
     }
+
+    @classmethod
+    def available_workflow_names(cls):
+        """只返回工作流 JSON 实际存在的配置名。
+
+        删掉某个不用的工作流文件后，对应选项自动从界面隐藏，
+        也不会被选作默认工作流。
+        """
+        return [
+            name for name, cfg in cls.WORKFLOW_CONFIGS.items()
+            if os.path.isfile(os.path.join(WORKFLOWS_DIR, cfg.get("file", "")))
+        ]
 
     def __init__(self, server_address="127.0.0.1:8188", workflow_name=None):
         self.server_address = server_address
-        # 名字对不上（改名/删掉旧工作流）时退回第一个，避免整个界面启动就崩
+        # 名字对不上（改名/删掉旧工作流）时退回第一个可用工作流，
+        # 避免整个界面启动就崩
         if workflow_name not in self.WORKFLOW_CONFIGS:
-            workflow_name = next(iter(self.WORKFLOW_CONFIGS))
+            available = self.available_workflow_names()
+            workflow_name = (available[0] if available
+                             else next(iter(self.WORKFLOW_CONFIGS)))
         self.workflow_name = workflow_name
         self.config = self.WORKFLOW_CONFIGS[workflow_name]
         self.workflow_path = os.path.join(
             WORKFLOWS_DIR, self.config["file"])
+
+    @property
+    def workflow_file_exists(self):
+        """当前配置对应的工作流 JSON 是否还在磁盘上"""
+        return os.path.isfile(self.workflow_path)
 
     @property
     def has_lora_node(self):
@@ -183,9 +215,10 @@ class ComfyUIBatchProcessor:
 
     def process_image(self, workflow, input_image_path, output_folder,
                       original_folder, output_image_folder, prompt,
-                      lora_name=None, strength_model=1.5,
-                      checkpoint_name=None, resize_longest_edge=1440,
-                      steps_value=9, cfg_value=1.4, stop_check=None):
+                      lora_name=None,
+                      checkpoint_name=None, resize_longest_edge=2048,
+                      resolution_value=1536,
+                      steps_value=9, stop_check=None):
         """处理单张图片。stop_check 是可选的 callable，返回 True 时应中止处理。"""
         cfg = self.config
 
@@ -205,16 +238,15 @@ class ComfyUIBatchProcessor:
         if prompt_node and prompt_node in workflow:
             workflow[prompt_node]["inputs"]["prompt"] = prompt
 
-        # 修改 LoRA（仅限有 LoRA 的工作流）
+        # 修改 LoRA（仅限有 LoRA 的工作流）。模型强度固定沿用工作流
+        # 文件里的值，不再由界面设置。
         if cfg.get("has_lora"):
             lora_node = cfg["lora_node"]
             if lora_node in workflow:
-                # 普通 LoraLoader 节点用 lora_name/strength_model，
-                # rgthree LoRA堆加载器用 lora_01/strength_01，可通过配置指定
+                # 普通 LoraLoader 节点用 lora_name，
+                # rgthree LoRA堆加载器用 lora_01，可通过配置指定
                 name_key = cfg.get("lora_name_input", "lora_name")
-                strength_key = cfg.get("lora_strength_input", "strength_model")
                 workflow[lora_node]["inputs"][name_key] = lora_name
-                workflow[lora_node]["inputs"][strength_key] = strength_model
 
         # 修改 Checkpoint（仅限有 checkpoint 的工作流）
         if cfg.get("has_checkpoint") and checkpoint_name:
@@ -227,27 +259,36 @@ class ComfyUIBatchProcessor:
         if resize_node and resize_node in workflow:
             workflow[resize_node]["inputs"]["scale_to_length"] = resize_longest_edge
 
-        # 随机化采样种子（仅当工作流配置了种子节点）
-        seed_node = cfg.get("seed_node")
-        if seed_node and seed_node in workflow and "seed" in workflow[seed_node]["inputs"]:
-            max_seed = 1125899906842624  # rgthree Seed 节点的上限，约 2^50，足够随机
-            workflow[seed_node]["inputs"]["seed"] = random.randint(0, max_seed)
+        # 修改参考图编码分辨率（Qwen TextEncode 节点的 resolution，
+        # 参考图按约 resolution x resolution 像素重采样；0 = 保持原始尺寸）
+        resolution_node = cfg.get("resolution_node")
+        if (resolution_node and resolution_node in workflow
+                and resolution_value is not None):
+            node_inputs = workflow[resolution_node].get("inputs")
+            if node_inputs is not None and "resolution" in node_inputs:
+                try:
+                    node_inputs["resolution"] = min(
+                        4096, max(0, int(resolution_value)))
+                except (TypeError, ValueError):
+                    pass
 
-        # 修改采样参数：步数 / CFG（当前工作流的 KSampler 节点为 489）
+        # 随机化采样种子（仅当工作流配置了种子节点；不同节点的字段名可配置）
+        seed_node = cfg.get("seed_node")
+        seed_key = cfg.get("seed_input", "seed")
+        if seed_node and seed_node in workflow:
+            node_inputs = workflow[seed_node].get("inputs")
+            if node_inputs is not None and seed_key in node_inputs:
+                max_seed = 1125899906842624  # 约 2^50，足够随机
+                node_inputs[seed_key] = random.randint(0, max_seed)
+
+        # 修改步数（节点 ID 与字段由工作流配置决定）。
+        # CFG 固定沿用工作流文件里的值，不再由界面设置。
         steps_node = cfg.get("steps_node")
         if steps_node and steps_node in workflow:
             node_inputs = workflow[steps_node].get("inputs")
             if node_inputs is not None and "steps" in node_inputs:
                 try:
                     node_inputs["steps"] = max(1, int(steps_value))
-                except (TypeError, ValueError):
-                    pass
-        cfg_node = cfg.get("cfg_node")
-        if cfg_node and cfg_node in workflow:
-            node_inputs = workflow[cfg_node].get("inputs")
-            if node_inputs is not None and "cfg" in node_inputs:
-                try:
-                    node_inputs["cfg"] = float(cfg_value)
                 except (TypeError, ValueError):
                     pass
 

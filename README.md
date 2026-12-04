@@ -239,10 +239,20 @@ VideoLabelManager(QMainWindow, UIComponentsMixin, MediaHandlerMixin,
 
 | 文件 | 职责 |
 |------|------|
-| `gui.py` | ImagePairToolGUI 主窗口，三列布局（左面板/控制区/右面板），auto_pair_all（ThreadPoolExecutor），export_pairs（尺寸/填充/裁剪/重命名/打乱/旋转增强），Backspace 智能删除（2 次按压），Tab 全屏切换 |
-| `panel.py` | ImagePanel 类，Canvas 图片显示+拖拽+滚轮缩放（10%-500%），ThreadPoolExecutor 预加载缓存（前后各 1 张），列表配对高亮（不同后缀名自动匹配 stem） |
+| `gui.py` | ImagePairToolGUI 主窗口，三列布局（左面板/控制区/右面板），auto_pair_all（ThreadPoolExecutor，支持仅导出标记配对），export_pairs（尺寸/填充/裁剪/重命名/打乱/旋转增强），左右键标记配对，Backspace 智能删除（2 次按压），Tab 全屏切换，对比模式异步渲染 |
+| `panel.py` | ImagePanel 类，Canvas 图片显示+拖拽+滚轮缩放（10%-500%），双线程池缩略图缓存（紧急加载 2 线程 / 预取 3 线程），预取前后 12/4 张 + 小文件夹整目录后台预热，最新请求优先（过期结果自动丢弃），JPEG draft 降采样，列表标记/配对高亮 |
 | `utils.py` | fill_image_with_background（居中填充白色背景），crop_to_square（1:1 裁剪，支持 top/bottom），generate_renamed_filename（pair_001 格式） |
-| `config.py` | 深色模式配色常量，图片扩展名列表，窗口默认尺寸 |
+| `config.py` | 深色模式配色常量，图片扩展名列表，窗口默认尺寸，预览缓存/预取/对比渲染参数，标记颜色 |
+
+#### 快捷键
+
+| 按键 | 功能 |
+|------|------|
+| ↑ / ↓ | 同步上一张 / 下一张 |
+| ← / → | 标记 / 取消标记当前图片对（橙色高亮） |
+| Shift+← / → | 对比模式下微调中线位置 |
+| Backspace | 同步删除当前配对（再按一次确认） |
+| Tab | 全屏切换 |
 
 #### 导出功能
 
@@ -252,6 +262,7 @@ VideoLabelManager(QMainWindow, UIComponentsMixin, MediaHandlerMixin,
 - **文件命名**: 保留原名 / 重命名为 pair_001 格式
 - **打乱导出**: 随机顺序输出
 - **标签保留**: 同步复制同名 TXT 标签文件
+- **选择性导出**: 批量导出时可勾选只导出被 ← 标记的配对
 
 ---
 
@@ -308,8 +319,9 @@ Flask + 原生前端的局域网网页控制台，集成完整批处理与原查
 
 > 原 Tkinter 桌面版已移除；已有 `batch_anime2real_state.json` 参数/断点可直接沿用。
 
-- **完整控制**: 输入/输出目录、提示词与预设、全自动/半自动、工作流/LoRA/强度/步数/CFG/Checkpoint/缩放/起始索引
-- **采样参数**: 步数与 CFG 写入工作流的 KSampler 节点（当前两个 Qwen 工作流为 489），运行中修改从下一张生效
+- **完整控制**: 输入/输出目录、提示词与预设、全自动/半自动、工作流/LoRA/步数/Checkpoint/缩放/分辨率/起始索引
+- **采样参数**: 步数写入采样节点；Turbo 自定义采样工作流使用 SamplerCustom，步数由 ManualSigmas 固定，界面会隐藏步数输入；模型强度与 CFG 固定沿用工作流文件，不再在界面设置；运行中修改从下一张生效
+- **分辨率**: 缩放最长边即输出分辨率（默认 2048）；写入 Qwen 编码节点的 resolution 为图片输入分辨率（Turbo 自定义采样为 471，默认 1536），控制参考图重采样尺寸；`0` 表示保持原始尺寸
 - **运行管理**: 开始/暂停/继续/停止、进度条、实时日志、断点自动保存
 - **半自动模式**: 每张完成后在网页弹窗查看结果、修改提示词、重新生成/下一张/停止，并预览下一张输入
 - **对比浏览**: 实时双图、上一对/下一对、跟随最新、对比组抽屉（缩略图+搜索）、目录浏览

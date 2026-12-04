@@ -75,122 +75,148 @@
 
       <div class="rail-scroll">
 
-        <section class="group">
-          <div class="group-head"><h3>文件夹</h3></div>
-          <label class="field-label" for="in-folder">输入文件夹</label>
-          <div class="path-row">
-            <input id="in-folder" class="text-input mono" type="text" spellcheck="false" placeholder="选择要处理的图片文件夹">
-            <button class="btn ghost small" type="button" data-browse="input">浏览</button>
+        <section class="group" data-group="folders">
+          <div class="group-head">
+            <h3><button class="group-toggle" type="button" aria-expanded="true" aria-controls="group-body-folders">文件夹<span class="group-chevron" aria-hidden="true"></span></button></h3>
           </div>
-          <div class="hint" id="in-count">—</div>
+          <div class="group-body" id="group-body-folders">
+            <div class="group-body-inner">
+              <label class="field-label" for="in-folder">输入文件夹</label>
+              <div class="path-row">
+                <input id="in-folder" class="text-input mono" type="text" spellcheck="false" placeholder="选择要处理的图片文件夹">
+                <button class="btn ghost small" type="button" data-browse="input">浏览</button>
+              </div>
+              <div class="hint" id="in-count">—</div>
 
-          <label class="field-label" for="out-folder">输出文件夹</label>
-          <div class="path-row">
-            <input id="out-folder" class="text-input mono" type="text" spellcheck="false" placeholder="结果写入 control/ 与 target/">
-            <button class="btn ghost small" type="button" data-browse="output">浏览</button>
+              <label class="field-label" for="out-folder">输出文件夹</label>
+              <div class="path-row">
+                <input id="out-folder" class="text-input mono" type="text" spellcheck="false" placeholder="结果写入 control/ 与 target/">
+                <button class="btn ghost small" type="button" data-browse="output">浏览</button>
+              </div>
+              <div class="hint" id="out-hint">生成图与原图副本会分开放置</div>
+
+              <div class="shuffle-row">
+                <label class="switch"><input type="checkbox" id="chk-shuffle"> 乱序执行（固定顺序）</label>
+              </div>
+              <div class="hint" id="shuffle-hint">按文件名固定打乱，每次运行顺序一致；浏览对比图也按此顺序</div>
+            </div>
           </div>
-          <div class="hint" id="out-hint">生成图与原图副本会分开放置</div>
         </section>
 
-        <section class="group">
+        <section class="group" data-group="prompt">
           <div class="group-head">
-            <h3>提示词</h3>
+            <h3><button class="group-toggle" type="button" aria-expanded="true" aria-controls="group-body-prompt">提示词<span class="group-chevron" aria-hidden="true"></span></button></h3>
             <button id="btn-add-preset" class="btn ghost tiny" type="button" title="把当前提示词保存为预设">＋ 存为预设</button>
           </div>
-          <textarea id="prompt" class="text-area" rows="2" spellcheck="false" placeholder="描述希望的转换效果"></textarea>
-          <div class="presets" id="presets"></div>
+          <div class="group-body" id="group-body-prompt">
+            <div class="group-body-inner">
+              <textarea id="prompt" class="text-area" rows="2" spellcheck="false" placeholder="描述希望的转换效果"></textarea>
+              <div class="presets" id="presets"></div>
+            </div>
+          </div>
         </section>
 
-        <section class="group">
-          <div class="group-head"><h3>模型与参数</h3></div>
-          <div class="field-grid">
-            <div>
-              <label class="field-label" for="mode">处理模式</label>
-              <select id="mode" class="select"></select>
-            </div>
-            <div>
-              <label class="field-label" for="workflow">工作流</label>
-              <select id="workflow" class="select"></select>
-            </div>
-          </div>
-
-          <div id="row-lora">
-            <label class="field-label" for="lora">LoRA</label>
-            <div class="select-row">
-              <select id="lora" class="select mono"></select>
-              <button id="btn-refresh-lora" class="icon-btn small" type="button" title="重新扫描 LoRA" aria-label="重新扫描 LoRA">↻</button>
-            </div>
-            <div class="hint warn" id="lora-warning"></div>
-          </div>
-
-          <div class="inline-field" id="row-strength">
-            <label class="field-label" for="strength">模型强度</label>
-            <input id="strength" class="text-input num" type="number" min="0.1" max="10" step="0.1">
-            <span class="unit">默认 1.0 · 范围 0.1–10</span>
-          </div>
-
-          <div class="inline-field" id="row-steps">
-            <label class="field-label" for="steps">步数</label>
-            <input id="steps" class="text-input num" type="number" min="1" max="200" step="1">
-            <span class="unit" id="steps-hint">整数 · 节点 489</span>
-          </div>
-
-          <div class="inline-field" id="row-cfg">
-            <label class="field-label" for="cfg">CFG</label>
-            <input id="cfg" class="text-input num" type="number" min="0" max="30" step="0.1">
-            <span class="unit" id="cfg-hint">0–30 · 节点 489</span>
-          </div>
-
-          <div id="row-checkpoint">
-            <label class="field-label" for="checkpoint">Checkpoint</label>
-            <div class="select-row">
-              <select id="checkpoint" class="select mono"></select>
-              <button id="btn-refresh-checkpoint" class="icon-btn small" type="button" title="重新扫描 Checkpoint" aria-label="重新扫描 Checkpoint">↻</button>
-            </div>
-            <div class="hint warn" id="checkpoint-warning"></div>
-          </div>
-
-          <div class="inline-field">
-            <label class="field-label" for="resize">缩放最长边</label>
-            <input id="resize" class="text-input num" type="number" min="256" max="8192" step="32">
-            <span class="unit">像素 · 默认 1440</span>
-          </div>
-
-          <div class="inline-field">
-            <label class="field-label" for="start-index">起始索引</label>
-            <input id="start-index" class="text-input num" type="number" min="0" step="1">
-          </div>
-          <div class="hint" id="start-hint">0 = 从第一张开始</div>
-        </section>
-
-        <section class="group">
+        <section class="group" data-group="model">
           <div class="group-head">
-            <h3>处理日志</h3>
+            <h3><button class="group-toggle" type="button" aria-expanded="true" aria-controls="group-body-model">模型与参数<span class="group-chevron" aria-hidden="true"></span></button></h3>
+          </div>
+          <div class="group-body" id="group-body-model">
+            <div class="group-body-inner">
+              <div class="field-grid">
+                <div>
+                  <label class="field-label" for="mode">处理模式</label>
+                  <select id="mode" class="select"></select>
+                </div>
+                <div>
+                  <label class="field-label" for="workflow">工作流</label>
+                  <select id="workflow" class="select"></select>
+                </div>
+              </div>
+
+              <div id="row-lora">
+                <label class="field-label" for="lora">LoRA</label>
+                <div class="select-row">
+                  <select id="lora" class="select mono"></select>
+                  <button id="btn-refresh-lora" class="icon-btn small" type="button" title="重新扫描 LoRA" aria-label="重新扫描 LoRA">↻</button>
+                </div>
+                <div class="hint warn" id="lora-warning"></div>
+              </div>
+
+              <div class="inline-field" id="row-steps">
+                <label class="field-label" for="steps">步数</label>
+                <input id="steps" class="text-input num" type="number" min="1" max="200" step="1">
+                <span class="unit" id="steps-hint">整数 · 节点 489</span>
+              </div>
+
+              <div id="row-checkpoint">
+                <label class="field-label" for="checkpoint">Checkpoint</label>
+                <div class="select-row">
+                  <select id="checkpoint" class="select mono"></select>
+                  <button id="btn-refresh-checkpoint" class="icon-btn small" type="button" title="重新扫描 Checkpoint" aria-label="重新扫描 Checkpoint">↻</button>
+                </div>
+                <div class="hint warn" id="checkpoint-warning"></div>
+              </div>
+
+              <div class="inline-field">
+                <label class="field-label" for="resize">缩放最长边</label>
+                <input id="resize" class="text-input num" type="number" min="256" max="8192" step="32">
+                <span class="unit">输出分辨率 · 默认 2048</span>
+              </div>
+
+              <div class="inline-field" id="row-resolution">
+                <label class="field-label" for="resolution">分辨率</label>
+                <input id="resolution" class="text-input num" type="number" min="0" max="4096" step="32">
+                <span class="unit" id="resolution-hint">输入分辨率 · 0 = 原始尺寸 · 默认 1536</span>
+              </div>
+
+              <div class="inline-field">
+                <label class="field-label" for="start-index">起始索引</label>
+                <input id="start-index" class="text-input num" type="number" min="0" step="1">
+              </div>
+              <div class="hint" id="start-hint">0 = 从第一张开始</div>
+            </div>
+          </div>
+        </section>
+
+        <section class="group" data-group="log">
+          <div class="group-head">
+            <h3><button class="group-toggle" type="button" aria-expanded="true" aria-controls="group-body-log">处理日志<span class="group-chevron" aria-hidden="true"></span></button></h3>
             <div class="head-actions">
               <button id="btn-log-clear" class="btn ghost tiny" type="button">清空显示</button>
-              <button id="btn-log-toggle" class="btn ghost tiny" type="button">收起</button>
             </div>
           </div>
-          <div class="log-box" id="log-box">
-            <div class="log-lines" id="log-lines"></div>
+          <div class="group-body" id="group-body-log">
+            <div class="group-body-inner">
+              <div class="log-box" id="log-box">
+                <div class="log-lines" id="log-lines"></div>
+              </div>
+            </div>
           </div>
         </section>
 
-        <section class="group">
+        <section class="group" data-group="browse">
           <div class="group-head">
-            <h3>浏览对比图</h3>
+            <h3><button class="group-toggle" type="button" aria-expanded="true" aria-controls="group-body-browse">浏览对比图<span class="group-chevron" aria-hidden="true"></span></button></h3>
             <button id="btn-browse-output" class="btn ghost tiny" type="button" title="浏览当前输出文件夹">回到输出</button>
           </div>
-          <div class="browse-root-line">
-            <span class="dot"></span>
-            <span id="browse-root" class="mono ellipsis">—</span>
-            <span class="tag" id="browse-mode">自动跟随</span>
+          <div class="group-body" id="group-body-browse">
+            <div class="group-body-inner">
+              <div class="browse-root-line">
+                <span class="dot"></span>
+                <span id="browse-root" class="mono ellipsis">—</span>
+                <span class="tag" id="browse-mode">自动跟随</span>
+              </div>
+              <div class="path-row">
+                <select id="sel-job" class="select mono" aria-label="任务文件夹"></select>
+                <button id="btn-jobs-refresh" class="icon-btn small" type="button" title="重新扫描任务文件夹" aria-label="重新扫描任务文件夹">↻</button>
+                <button id="btn-remove-extra" class="icon-btn small" type="button" title="从列表移除当前临时目录" aria-label="移除当前临时目录" disabled>−</button>
+              </div>
+              <div class="browse-actions">
+                <button id="btn-add-extra" class="btn ghost small" type="button" title="选择包含 control/ 与 target/ 的文件夹，临时加入上方列表">＋ 添加目录</button>
+                <button id="btn-choose-root" class="btn ghost small" type="button" title="更换扫描根目录（列表将改为该目录下的任务文件夹）">更换根目录…</button>
+              </div>
+            </div>
           </div>
-          <div class="path-row">
-            <select id="sel-job" class="select mono" aria-label="任务文件夹"></select>
-            <button id="btn-jobs-refresh" class="icon-btn small" type="button" title="重新扫描任务文件夹" aria-label="重新扫描任务文件夹">↻</button>
-          </div>
-          <button id="btn-choose-root" class="btn ghost small wide" type="button">选择其他目录…</button>
         </section>
 
       </div>
@@ -226,8 +252,9 @@
             <span class="panel-name ellipsis" id="meta-input">—</span>
           </header>
           <div class="imgwrap">
-            <img id="img-input" alt="原图" decoding="async">
+            <img id="img-input" alt="原图" decoding="async" draggable="false">
             <div class="placeholder" id="ph-input">等待处理…暂无图片</div>
+            <button class="zoom-badge hidden" type="button" title="滚轮缩放 · 拖动平移 · 点击还原" aria-label="还原图片缩放">100%</button>
           </div>
         </section>
         <div class="seam" id="seam" aria-hidden="true"><span class="filament"></span></div>
@@ -237,12 +264,26 @@
             <span class="panel-name ellipsis" id="meta-output">—</span>
           </header>
           <div class="imgwrap">
-            <img id="img-output" alt="生成图" decoding="async">
+            <img id="img-output" alt="生成图" decoding="async" draggable="false">
             <div class="placeholder" id="ph-output">等待处理…暂无图片</div>
+            <button class="zoom-badge hidden" type="button" title="滚轮缩放 · 拖动平移 · 点击还原" aria-label="还原图片缩放">100%</button>
           </div>
         </section>
         <button id="edge-prev" class="edge-btn edge-prev" type="button" title="上一对（↑）" aria-label="上一对（↑）" aria-keyshortcuts="ArrowUp">◀</button>
         <button id="edge-next" class="edge-btn edge-next" type="button" title="下一对（↓）" aria-label="下一对（↓）" aria-keyshortcuts="ArrowDown">▶</button>
+
+        <button id="privacy-cover" class="privacy-cover" type="button" aria-label="画面已遮挡，点击显示图片内容">
+          <span class="privacy-cover-card">
+            <svg class="privacy-cover-icon" viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M3 3l18 18"/>
+              <path d="M10.6 5.1A10.9 10.9 0 0 1 12 5c5 0 9 4.5 10 7-.45 1.1-1.35 2.5-2.7 3.8"/>
+              <path d="M6.7 6.7C4.6 8.2 3 10.2 2 12c1 2.5 5 7 10 7 1.6 0 3.1-.4 4.5-1.2"/>
+              <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/>
+            </svg>
+            <span class="privacy-cover-title">画面已遮挡</span>
+            <span class="privacy-cover-sub">点击任意位置显示</span>
+          </span>
+        </button>
       </div>
 
       <div class="stage-status" id="status-bar">正在读取状态…</div>
@@ -281,14 +322,18 @@
       <header class="modal-head">
         <div>
           <h2 id="dir-modal-title">选择文件夹</h2>
-          <p class="modal-sub">单击进入文件夹，选好后确认</p>
+          <p class="modal-sub">单击进入文件夹，或直接粘贴路径 / 用系统窗口选择</p>
         </div>
         <button id="btn-dir-close" class="icon-btn" type="button" title="关闭" aria-label="关闭">✕</button>
       </header>
-      <div class="dir-path mono" id="dir-path">请选择磁盘</div>
+      <div class="dir-jump">
+        <input id="dir-path" class="text-input mono" type="text" spellcheck="false" placeholder="输入或粘贴文件夹路径，回车跳转">
+        <button id="btn-dir-go" class="btn ghost small" type="button">转到</button>
+      </div>
       <div class="dir-list" id="dir-list"></div>
       <footer class="modal-foot">
         <button id="btn-dir-parent" class="btn ghost small" type="button">⬆ 上级</button>
+        <button id="btn-dir-native" class="btn ghost small" type="button" title="打开系统文件夹选择窗口">📂 系统选择…</button>
         <div class="foot-spacer"></div>
         <button id="btn-dir-choose" class="btn primary small" type="button">✓ 选择此文件夹</button>
       </footer>

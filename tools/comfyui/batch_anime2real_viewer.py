@@ -4,8 +4,8 @@
 批量动漫转写实 · 网页版（控制台 + 对比查看器）
 
 把原桌面版与局域网查看器的全部功能集成到浏览器：选择输入/输出文件夹、
-提示词与预设、全自动/半自动模式、工作流 / LoRA / 模型强度 / 步数 / CFG /
-缩放 / 起始索引、开始 / 暂停 / 继续 / 停止、进度与日志、实时双图预览、
+提示词与预设、全自动/半自动模式、工作流 / LoRA / 步数 /
+缩放 / 分辨率 / 起始索引、开始 / 暂停 / 继续 / 停止、进度与日志、实时双图预览、
 半自动确认弹窗，以及全部对比组浏览功能。
 
 处理核心位于 anime2real_core.py（不依赖 tkinter），网页服务与前端在
@@ -47,7 +47,9 @@ import logging
 import os
 import socket
 import string
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 import webbrowser
@@ -88,12 +90,11 @@ IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
 INPUT_EXTS = tuple(INPUT_EXTENSIONS)
 MODES = ("全自动模式", "半自动模式")
 RUNNING_EDITABLE = {"prompt", "lora", "checkpoint",
-                    "strength_model", "resize_longest_edge",
-                    "steps", "cfg"}
+                    "resize_longest_edge", "resolution", "steps"}
 SETTINGS_KEYS = {"input_folder", "output_folder", "prompt", "workflow",
-                 "lora", "checkpoint", "strength_model",
-                 "resize_longest_edge", "steps", "cfg",
-                 "process_mode", "start_index"}
+                 "lora", "checkpoint",
+                 "resize_longest_edge", "resolution", "steps",
+                 "process_mode", "start_index", "shuffle_order"}
 
 DEFAULT_PORT = 8765
 DEFAULT_PROMPT = "transform the image to realistic photograph"
@@ -154,6 +155,9 @@ def read_json(path, default=None):
 
 
 def _first_workflow():
+    available = ComfyUIBatchProcessor.available_workflow_names()
+    if available:
+        return available[0]
     return next(iter(ComfyUIBatchProcessor.WORKFLOW_CONFIGS))
 
 
@@ -179,11 +183,11 @@ def default_settings():
         "workflow": _first_workflow(),
         "lora": "",
         "checkpoint": "",
-        "strength_model": 1.0,
         "steps": 9,
-        "cfg": 1.4,
-        "resize_longest_edge": 1440,
+        "resize_longest_edge": 2048,
+        "resolution": 1536,
         "process_mode": "全自动模式",
+        "shuffle_order": False,
         "start_index": 0,
         "resume_file": "",
         "updated": "",
@@ -209,13 +213,16 @@ def normalize_settings(data):
     mode = data.get("process_mode")
     if mode in MODES:
         s["process_mode"] = mode
-    s["strength_model"] = round(
-        min(10.0, max(0.1, _as_float(data.get("strength_model"), 1.0))), 3)
     s["steps"] = min(200, max(1, _as_int(data.get("steps"), 9)))
-    s["cfg"] = round(
-        min(30.0, max(0.0, _as_float(data.get("cfg"), 1.4))), 3)
     s["resize_longest_edge"] = min(
-        8192, max(256, _as_int(data.get("resize_longest_edge"), 1440)))
+        8192, max(256, _as_int(data.get("resize_longest_edge"), 2048)))
+    s["resolution"] = min(4096, max(0, _as_int(data.get("resolution"), 1536)))
+    raw_shuffle = data.get("shuffle_order", False)
+    if isinstance(raw_shuffle, str):
+        s["shuffle_order"] = raw_shuffle.strip().lower() in (
+            "1", "true", "yes", "on")
+    else:
+        s["shuffle_order"] = bool(raw_shuffle)
     s["start_index"] = max(0, _as_int(data.get("start_index"), 0))
     resume_file = data.get("resume_file")
     if isinstance(resume_file, str):
@@ -264,7 +271,8 @@ class BatchStore:
     def _load(self):
         raw = read_json(self.path, None)
         s = normalize_settings(raw if isinstance(raw, dict) else None)
-        images = list_input_images(s["input_folder"])
+        images = list_input_images(s["input_folder"],
+                                   shuffle=s["shuffle_order"])
         if images:
             # 优先按断点文件名定位，文件增删后仍能接上
             resume_file = s.get("resume_file")
@@ -276,7 +284,9 @@ class BatchStore:
 
     def _refresh_resume_locked(self):
         """根据当前 start_index 重算 resume_file（不反向修改索引）。"""
-        images = list_input_images(self.settings["input_folder"])
+        images = list_input_images(
+            self.settings["input_folder"],
+            shuffle=bool(self.settings.get("shuffle_order")))
         i = self.settings["start_index"]
         self.settings["resume_file"] = (
             images[i] if 0 <= i < len(images) else ""
@@ -295,7 +305,9 @@ class BatchStore:
 
     def payload(self):
         with self.lock:
-            images = list_input_images(self.settings["input_folder"])
+            images = list_input_images(
+                self.settings["input_folder"],
+                shuffle=bool(self.settings.get("shuffle_order")))
             i = self.settings["start_index"]
             data = copy.deepcopy(self.settings)
             data["input_count"] = len(images)
@@ -305,11 +317,21 @@ class BatchStore:
 
     def update(self, patch, save=True):
         with self.lock:
+            prev_shuffle = bool(self.settings.get("shuffle_order"))
+            prev_index = _as_int(self.settings.get("start_index"), 0)
+            prev_resume = self.settings.get("resume_file") or ""
             if isinstance(patch, dict):
                 for key, value in patch.items():
                     if key in SETTINGS_KEYS:
                         self.settings[key] = value
             self.settings = normalize_settings(self.settings)
+            new_shuffle = bool(self.settings.get("shuffle_order"))
+            if new_shuffle != prev_shuffle and prev_index > 0:
+                # 切换顺序时，让断点仍指向同一张图，避免漏掉或重复处理
+                images = list_input_images(
+                    self.settings["input_folder"], shuffle=new_shuffle)
+                if prev_resume in images:
+                    self.settings["start_index"] = images.index(prev_resume)
             if save:
                 self._save_locked()
             return copy.deepcopy(self.settings)
@@ -554,7 +576,8 @@ class BatchRunner:
         if not output_folder:
             return False, "请选择输出文件夹"
 
-        images = list_input_images(input_folder)
+        images = list_input_images(input_folder,
+                                   shuffle=bool(s.get("shuffle_order")))
         if not images:
             return False, "输入文件夹中没有图片（支持 .jpg / .jpeg / .png / .webp）"
 
@@ -566,6 +589,11 @@ class BatchRunner:
             server_address=self.comfy_address,
             workflow_name=s["workflow"],
         )
+        if not processor.workflow_file_exists:
+            return False, (
+                "工作流文件不存在："
+                f"{os.path.basename(processor.workflow_path)}"
+                "（请检查 工作流 目录，或换一个工作流）")
         if processor.has_lora_node and not s["lora"]:
             return False, "当前工作流需要 LoRA，请先选择 LoRA 模型"
         if processor.has_checkpoint and not s["checkpoint"]:
@@ -625,12 +653,17 @@ class BatchRunner:
                      f"（{s['process_mode']}）")
             self.log(f"   输入：{input_folder}")
             self.log(f"   输出：{output_folder}")
-            self.log(f"   工作流：{s['workflow']} · 步数 {s['steps']} · "
-                     f"CFG {s['cfg']} · 缩放最长边 "
-                     f"{s['resize_longest_edge']}px")
+            if s.get("shuffle_order"):
+                self.log("   顺序：固定乱序（文件名哈希，每次一致）")
+            params = []
+            if processor.config.get("steps_node"):
+                params.append(f"步数 {s['steps']}")
+            params.append(f"缩放最长边 {s['resize_longest_edge']}px")
+            if processor.config.get("resolution_node"):
+                params.append(f"分辨率 {s['resolution']}")
+            self.log(f"   工作流：{s['workflow']} · " + " · ".join(params))
             if processor.has_lora_node:
-                self.log(f"   LoRA：{s['lora']} · 强度 "
-                         f"{s['strength_model']}")
+                self.log(f"   LoRA：{s['lora']}")
             if preflight_warning:
                 self.log(preflight_warning, "warn")
 
@@ -815,10 +848,9 @@ class BatchRunner:
                 lora = live.get("lora", "") if processor.has_lora_node else None
                 checkpoint = (live.get("checkpoint", "")
                               if processor.has_checkpoint else None)
-                strength = live.get("strength_model", 1.0)
                 steps = live.get("steps", 9)
-                cfg_value = live.get("cfg", 1.4)
-                resize = live.get("resize_longest_edge", 1440)
+                resize = live.get("resize_longest_edge", 2048)
+                resolution = live.get("resolution", 1536)
 
                 filename = images[i]
                 input_path = os.path.join(self.input_folder, filename)
@@ -842,11 +874,10 @@ class BatchRunner:
                         os.path.join(self.output_folder, "target"),
                         prompt,
                         lora,
-                        strength,
                         checkpoint,
                         resize,
+                        resolution_value=resolution,
                         steps_value=steps,
-                        cfg_value=cfg_value,
                         stop_check=self.stop_event.is_set,
                     )
                 except Exception as e:  # 单张异常不拖垮整个批次
@@ -949,8 +980,16 @@ _COMFY_STATUS = {"t": 0.0, "data": None}
 # 对比组扫描（沿用原查看器逻辑）
 # ============================================================
 
-def scan_pairs(job_path):
-    """按主文件名配对 control/ 与 target/ 中的图片，按最新在前排序。"""
+def scan_pairs(job_path, input_dir=None, shuffle=False):
+    """按主文件名配对 control/ 与 target/ 中的图片。
+
+    input_dir 不为空时，把输入文件夹里还没产出 control/target 的原图
+    也作为"仅原图"条目加入（control_from_input=True），生成前的图片
+    也能在左侧预览。
+
+    shuffle=False：已生成的按时间"旧→新"，未生成的按文件名追加在后。
+    shuffle=True ：整体按固定乱序的输入顺序排列，与执行顺序一致。
+    """
     job_path = Path(job_path)
     control_dir = job_path / "control"
     target_dir = job_path / "target"
@@ -981,12 +1020,70 @@ def scan_pairs(job_path):
             "target_name": t.name if t else None,
             "has_control": c is not None,
             "has_target": t is not None,
+            "control_from_input": False,
             "control_mtime": c_m,
             "target_mtime": t_m,
             "max_mtime": max_m,
         })
-    pairs.sort(key=lambda p: p["max_mtime"], reverse=True)
+    # 旧 → 新排列：最新一对在列表末尾，"上一对"看更早、"下一对"看更新
+    pairs.sort(key=lambda p: p["max_mtime"])
+
+    if input_dir:
+        pending = {}
+        try:
+            for p in Path(input_dir).iterdir():
+                if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
+                    continue
+                if p.stem in cinfo or p.stem in tinfo or p.stem in pending:
+                    continue
+                try:
+                    mtime = p.stat().st_mtime
+                except OSError:
+                    continue
+                pending[p.stem] = {
+                    "name": p.stem,
+                    "control_name": p.name,
+                    "target_name": None,
+                    "has_control": True,
+                    "has_target": False,
+                    "control_from_input": True,
+                    "control_mtime": mtime,
+                    "target_mtime": None,
+                    "max_mtime": mtime,
+                }
+        except OSError:
+            pending = {}
+        if shuffle:
+            # 按固定乱序的执行顺序排列（已生成 + 未生成混排在同一序列里）
+            order = {}
+            for i, name in enumerate(
+                    list_input_images(input_dir, shuffle=True)):
+                order.setdefault(Path(name).stem, i)
+            combined = pairs + list(pending.values())
+            combined.sort(key=lambda p: (
+                order.get(p["name"], len(order)), p["name"].lower()))
+            return combined
+        # 未处理的图片排在已生成对比之后，按文件名顺序衔接处理队列
+        pairs.extend(sorted(pending.values(),
+                            key=lambda p: p["name"].lower()))
     return pairs
+
+
+def viewer_scan_options(job):
+    """当前查看的目录恰好是本次输出文件夹时，返回 (输入目录, 是否乱序)。"""
+    s = STORE.get()
+    out = (s.get("output_folder") or "").strip()
+    inp = (s.get("input_folder") or "").strip()
+    if not out or not inp or not os.path.isdir(inp):
+        return None, False
+    try:
+        same = (os.path.normcase(os.path.normpath(job))
+                == os.path.normcase(os.path.normpath(out)))
+    except (TypeError, ValueError):
+        same = False
+    if not same:
+        return None, False
+    return inp, bool(s.get("shuffle_order"))
 
 
 def safe_image_file(job, side, name):
@@ -1020,6 +1117,26 @@ def get_lan_ips():
     return sorted(ips)
 
 
+def _clean_extra_dirs(value):
+    """清洗临时添加的对比目录列表：只保留非空字符串并去重。"""
+    if not isinstance(value, list):
+        return []
+    out = []
+    seen = set()
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        p = item.strip()
+        if not p:
+            continue
+        key = p.rstrip("\\/").lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(p)
+    return out[:30]
+
+
 def load_viewer_settings():
     data = read_json(VIEWER_STATE_FILE, {})
     if not isinstance(data, dict):
@@ -1028,15 +1145,19 @@ def load_viewer_settings():
         "root": data.get("root", "") if isinstance(data.get("root"), str) else "",
         "job": data.get("job", "") if isinstance(data.get("job"), str) else "",
         "manual": bool(data.get("manual", False)),
+        "extras": _clean_extra_dirs(data.get("extras")),
     }
 
 
-def save_viewer_settings(root, job, manual=True):
+def save_viewer_settings(root, job, manual=True, extras=None):
+    if extras is None:
+        extras = load_viewer_settings()["extras"]
     try:
         atomic_write_json(VIEWER_STATE_FILE, {
             "root": root,
             "job": job,
             "manual": manual,
+            "extras": _clean_extra_dirs(extras),
         })
         return True
     except OSError:
@@ -1056,12 +1177,26 @@ def resolve_viewer_settings():
     cur = load_viewer_settings()
     auto = detect_output_folder()
     if auto and (not cur["manual"] or not Path(cur["root"]).is_dir()):
-        return {"root": auto, "job": auto, "manual": False, "detected": auto}
+        # 正在查看手动添加的临时目录时，保持当前选择，不被自动跟随覆盖
+        watching_extra = bool(cur["job"]) and Path(cur["job"]).is_dir() and any(
+            cur["job"].rstrip("\\/").lower() == e.rstrip("\\/").lower()
+            for e in cur["extras"])
+        if watching_extra:
+            return {
+                "root": cur["root"],
+                "job": cur["job"],
+                "manual": False,
+                "detected": auto,
+                "extras": cur["extras"],
+            }
+        return {"root": auto, "job": auto, "manual": False,
+                "detected": auto, "extras": cur["extras"]}
     return {
         "root": cur["root"],
         "job": cur["job"],
         "manual": cur["manual"],
         "detected": auto,
+        "extras": cur["extras"],
     }
 
 
@@ -1092,15 +1227,20 @@ def api_config():
     workflows = []
     loras = {}
     lora_warnings = {}
+    # 工作流 JSON 被删掉的配置不再下发给界面
+    available_workflows = set(
+        ComfyUIBatchProcessor.available_workflow_names())
     for name, cfg in ComfyUIBatchProcessor.WORKFLOW_CONFIGS.items():
+        if name not in available_workflows:
+            continue
         workflows.append({
             "name": name,
             "has_lora": bool(cfg.get("has_lora")),
             "has_checkpoint": bool(cfg.get("has_checkpoint")),
             "has_steps": bool(cfg.get("steps_node")),
             "steps_node": cfg.get("steps_node", ""),
-            "has_cfg": bool(cfg.get("cfg_node")),
-            "cfg_node": cfg.get("cfg_node", ""),
+            "has_resolution": bool(cfg.get("resolution_node")),
+            "resolution_node": cfg.get("resolution_node", ""),
             "lora_default": cfg.get("lora_default", ""),
             "lora_search_subdir": cfg.get("lora_search_subdir", ""),
         })
@@ -1300,7 +1440,10 @@ def api_save():
     root = data.get("root", "")
     job = data.get("job", "")
     manual = bool(data.get("manual", True))
-    return jsonify(ok=save_viewer_settings(root, job, manual))
+    extras = data.get("extras")
+    if not isinstance(extras, list):
+        extras = None  # 未提供时保留磁盘上已有的临时目录列表
+    return jsonify(ok=save_viewer_settings(root, job, manual, extras))
 
 
 @app.route("/api/autodetect")
@@ -1312,6 +1455,69 @@ def api_autodetect():
             error="未找到输出文件夹记录（请先选择输出文件夹）",
         )
     return jsonify(ok=True, root=auto, job=auto)
+
+
+_PICK_FOLDER_LOCK = threading.Lock()
+
+
+def pick_folder_dialog(initial=""):
+    """在服务端机器上弹出系统文件夹选择窗口，返回 (ok, path 或错误信息)。
+
+    用独立 Python 子进程跑 tkinter，避免 GUI 事件循环和 Flask 线程
+    互相干扰；用户取消时 path 为空字符串。
+    """
+    if not _PICK_FOLDER_LOCK.acquire(blocking=False):
+        return False, "已有一个系统文件夹选择窗口打开中"
+    out_path = ""
+    try:
+        fd, out_path = tempfile.mkstemp(prefix="a2r_pick_", suffix=".txt")
+        os.close(fd)
+        script = (
+            "import sys, tkinter as tk\n"
+            "from tkinter import filedialog\n"
+            "root = tk.Tk()\n"
+            "root.withdraw()\n"
+            "root.attributes('-topmost', True)\n"
+            "path = filedialog.askdirectory(\n"
+            "    parent=root, title='选择文件夹',\n"
+            "    initialdir=(sys.argv[1] or None), mustexist=True)\n"
+            "with open(sys.argv[2], 'w', encoding='utf-8') as f:\n"
+            "    f.write(path or '')\n"
+            "root.destroy()\n"
+        )
+        initial_dir = initial if (initial and os.path.isdir(initial)) else ""
+        proc = subprocess.run(
+            [sys.executable, "-c", script, initial_dir, out_path],
+            capture_output=True, text=True, encoding="utf-8",
+            errors="replace", timeout=600)
+        if proc.returncode != 0:
+            return False, "系统文件夹选择窗口打开失败（当前环境可能没有图形界面）"
+        with open(out_path, "r", encoding="utf-8") as f:
+            chosen = f.read().strip()
+        return True, chosen
+    except subprocess.TimeoutExpired:
+        return False, "系统文件夹选择窗口等待超时"
+    except OSError as e:
+        return False, f"系统文件夹选择失败：{e}"
+    finally:
+        _PICK_FOLDER_LOCK.release()
+        if out_path:
+            try:
+                os.remove(out_path)
+            except OSError:
+                pass
+
+
+@app.route("/api/pick-folder", methods=["POST"])
+def api_pick_folder():
+    data = _json_body()
+    initial = ""
+    if isinstance(data, dict) and isinstance(data.get("path"), str):
+        initial = data["path"].strip()
+    ok, result = pick_folder_dialog(initial)
+    if not ok:
+        return jsonify(ok=False, error=result)
+    return jsonify(ok=True, path=result, cancelled=not result)
 
 
 @app.route("/api/dirs")
@@ -1349,8 +1555,9 @@ def api_jobs():
     def qualifies(d):
         return (d / "control").is_dir() or (d / "target").is_dir()
 
+    is_job = rp.is_dir() and qualifies(rp)
     if rp.is_dir():
-        if qualifies(rp):
+        if is_job:
             jobs.append(str(rp))
         try:
             subdirs = sorted((e for e in rp.iterdir() if e.is_dir()),
@@ -1362,21 +1569,31 @@ def api_jobs():
                 jobs.append(str(sub))
         if not jobs:
             jobs.append(str(rp))
-    return jsonify(ok=True, root=root, jobs=jobs)
+    return jsonify(ok=True, root=root, jobs=jobs, is_job=is_job)
 
 
 @app.route("/api/state")
 def api_state():
     root = request.args.get("root", "")
     job = request.args.get("job", "")
+    view = request.args.get("view", "")
     jp = Path(job) if job else Path(root)
     if not jp.is_dir():
         return jsonify(ok=True, root=root, job=job, exists=False,
-                       count=0, latest=None)
-    pairs = scan_pairs(jp)
+                       count=0, latest=None, view_pair=None)
+    input_dir, shuffle = viewer_scan_options(job or root)
+    pairs = scan_pairs(jp, input_dir=input_dir, shuffle=shuffle)
+    # 跟随最新取生成时间最晚的一张；一张都没生成时退回第一条待处理原图
+    generated = [p for p in pairs if p["has_target"]]
+    latest = (max(generated, key=lambda p: p["max_mtime"])
+              if generated else (pairs[0] if pairs else None))
+    # 当前正在查看的那一对的最新状态：还没生成 target 的待处理条目
+    # 生成完成后，前端不用翻页就能原地刷新
+    view_pair = (next((p for p in pairs if p["name"] == view), None)
+                 if view else None)
     return jsonify(ok=True, root=root, job=job, exists=True,
                    count=len(pairs),
-                   latest=pairs[0] if pairs else None)
+                   latest=latest, view_pair=view_pair)
 
 
 @app.route("/api/pairs")
@@ -1385,7 +1602,10 @@ def api_pairs():
     jp = Path(job)
     if not jp.is_dir():
         return jsonify(ok=True, job=job, pairs=[])
-    return jsonify(ok=True, job=job, pairs=scan_pairs(jp))
+    input_dir, shuffle = viewer_scan_options(job)
+    return jsonify(ok=True, job=job,
+                   pairs=scan_pairs(jp, input_dir=input_dir,
+                                    shuffle=shuffle))
 
 
 @app.route("/api/image")
