@@ -756,6 +756,7 @@ img { display: block; }
   border-radius: 2px;
   -webkit-user-drag: none;
   user-select: none;
+  touch-action: manipulation;
 }
 /* 放大后可拖动平移 */
 .imgwrap img.zoomed { cursor: grab; touch-action: none; }
@@ -827,6 +828,68 @@ img { display: block; }
 .edge-btn:disabled { opacity: .15; cursor: default; }
 .edge-prev { left: 10px; }
 .edge-next { right: 10px; }
+
+/* 生成进度线：按本次平均生成时间预测当前图片的完成进度，沿两张图片上边缘显示 */
+.gen-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 38px; /* 与图片区域上边缘对齐（面板标题栏之下） */
+  height: 3px;
+  z-index: 5;
+  pointer-events: none;
+}
+.immersive .gen-progress { top: 0; }
+.gen-progress-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 0 2px 2px 0;
+  background: linear-gradient(90deg,
+    rgba(70, 215, 165, .04), rgba(70, 215, 165, .85) 55%, #8bffd9);
+  box-shadow: 0 0 6px rgba(70, 215, 165, .85), 0 0 18px rgba(70, 215, 165, .45);
+  transition: width .3s linear;
+}
+.gen-progress-label {
+  position: absolute;
+  right: 14px;
+  top: 7px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(70, 215, 165, .32);
+  background: rgba(8, 12, 18, .74);
+  backdrop-filter: blur(6px);
+  color: #9ff5d4;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  letter-spacing: .03em;
+  white-space: nowrap;
+  opacity: 0;
+  transition: opacity .2s ease, border-color .2s ease, color .2s ease;
+}
+.gen-progress:not(.hidden):not(.indeterminate) .gen-progress-label { opacity: 1; }
+.gen-progress.overtime .gen-progress-fill {
+  background: linear-gradient(90deg,
+    rgba(242, 180, 94, .06), rgba(242, 180, 94, .9), #ffd9a0);
+  box-shadow: 0 0 6px rgba(242, 180, 94, .9), 0 0 20px rgba(242, 180, 94, .5);
+  animation: genGlowPulse 1.1s ease-in-out infinite;
+}
+.gen-progress.overtime .gen-progress-label {
+  border-color: rgba(242, 180, 94, .38);
+  color: #f4cc8b;
+}
+.gen-progress.indeterminate .gen-progress-fill {
+  width: 30%;
+  transition: none;
+  animation: genSweep 1.7s ease-in-out infinite;
+}
+@keyframes genSweep {
+  0% { margin-left: -32%; }
+  100% { margin-left: 100%; }
+}
+@keyframes genGlowPulse {
+  0%, 100% { opacity: .7; }
+  50% { opacity: 1; }
+}
 
 /* 隐私遮挡：离开页面后返回时盖住对比图，点击一次恢复 */
 .privacy-cover {
@@ -1130,7 +1193,90 @@ img { display: block; }
   overflow: hidden;
 }
 .semi-next img { width: 100%; height: 100%; object-fit: contain; object-position: center; }
-.semi-next-name { margin-top: 6px; font-size: 10.5px; color: var(--ink-2); }
+
+/* 双击全屏预览：主对比图与半自动确认图片通用 */
+.semi-imgwrap img,
+.semi-next img {
+  -webkit-user-drag: none;
+  user-select: none;
+  touch-action: manipulation;
+}
+
+.lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 130;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding:
+    calc(16px + env(safe-area-inset-top))
+    calc(16px + env(safe-area-inset-right))
+    calc(16px + env(safe-area-inset-bottom))
+    calc(16px + env(safe-area-inset-left));
+  background: rgba(2, 5, 9, .94);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  cursor: zoom-out;
+  animation: lightboxFade .16s ease-out;
+}
+.lightbox-imgwrap {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+}
+.lightbox-imgwrap img {
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  object-fit: contain;
+  object-position: center;
+  border-radius: 3px;
+  cursor: zoom-out;
+  -webkit-user-drag: none;
+  user-select: none;
+  touch-action: manipulation;
+}
+/* 放大后拖动平移，与主对比图保持一致 */
+.lightbox-imgwrap img.zoomed { cursor: grab; touch-action: none; }
+.lightbox-imgwrap img.zoomed.dragging { cursor: grabbing; }
+/* 比例徽标放在左上角，避开右上角关闭按钮与右下角提示消息 */
+.lightbox .zoom-badge {
+  top: 10px;
+  left: 10px;
+  right: auto;
+  bottom: auto;
+}
+.lightbox-close {
+  position: absolute;
+  top: calc(10px + env(safe-area-inset-top));
+  right: calc(10px + env(safe-area-inset-right));
+  background: rgba(10, 14, 20, .78);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+}
+.lightbox-hint {
+  position: absolute;
+  left: 50%;
+  bottom: calc(12px + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  padding: 4px 12px;
+  border: 1px solid rgba(255, 255, 255, .08);
+  border-radius: 999px;
+  background: rgba(10, 14, 20, .6);
+  color: var(--ink-3);
+  font-size: 10.5px;
+  letter-spacing: .04em;
+  white-space: nowrap;
+  pointer-events: none;
+}
 
 /* ---------------- 移动端底栏 ---------------- */
 
@@ -1193,12 +1339,23 @@ img { display: block; }
   backdrop-filter: blur(8px);
 }
 
+/* 远程访问省流模式：关闭历史目录与对比组浏览入口，避免拉取大量图片 */
+.remote-mode #btn-drawer,
+.remote-mode #btn-prev,
+.remote-mode #btn-next,
+.remote-mode #btn-pairs-refresh,
+.remote-mode .nav-cluster > .switch,
+.remote-mode .edge-btn,
+.remote-mode .group[data-group="browse"],
+.remote-mode #drawer { display: none !important; }
+
 /* 沉浸模式 / 收起控制轨道 */
 .immersive .topbar,
 .immersive .rail,
 .immersive .mobile-dock,
 .immersive .stage-toolbar,
-.immersive .stage-status { display: none !important; }
+.immersive .stage-status,
+.immersive .panel-head { display: none !important; }
 .immersive .stage { padding: 0; gap: 0; }
 .immersive .compare { border-radius: 0; border: none; }
 .rail-collapsed .rail { display: none; }
@@ -1227,6 +1384,10 @@ body.modal-open { overflow: hidden; }
 @keyframes modalIn {
   from { opacity: 0; transform: translateY(8px) scale(.985); }
   to { opacity: 1; transform: none; }
+}
+@keyframes lightboxFade {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 
 /* ---------------- 响应式 ---------------- */

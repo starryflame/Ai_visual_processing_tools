@@ -2,7 +2,7 @@
   "470": {
     "inputs": {
       "unet_name": "qwen_image_2.1_turbo_int8_convrot.safetensors",
-      "weight_dtype": "fp8_e4m3fn"
+      "weight_dtype": "default"
     },
     "class_type": "UNETLoader",
     "_meta": {
@@ -85,22 +85,9 @@
       "title": "VAE解码"
     }
   },
-  "487": {
-    "inputs": {
-      "filename_prefix": "ComfyUI",
-      "images": [
-        "475",
-        0
-      ]
-    },
-    "class_type": "SaveImage",
-    "_meta": {
-      "title": "保存图像"
-    }
-  },
   "489": {
     "inputs": {
-      "image": "illust_132166275_20250701_001841.png"
+      "image": "illust_104793992_20230125_101910.jpg"
     },
     "class_type": "LoadImage",
     "_meta": {
@@ -116,19 +103,10 @@
       "title": "K采样器选择"
     }
   },
-  "496": {
-    "inputs": {
-      "sigmas": "1.0, 0.933333, 0.857143, 0.769231, 0.666667, 0.545455, 0.4, 0.222222, 0"
-    },
-    "class_type": "ManualSigmas",
-    "_meta": {
-      "title": "自定义Sigmas"
-    }
-  },
   "497": {
     "inputs": {
       "add_noise": true,
-      "noise_seed": 715583601296382,
+      "noise_seed": 905705774003515,
       "cfg": 1,
       "model": [
         "498",
@@ -147,7 +125,7 @@
         0
       ],
       "sigmas": [
-        "496",
+        "504",
         0
       ],
       "latent_image": [
@@ -181,9 +159,9 @@
       "proportional_height": 1,
       "fit": "crop",
       "method": "nearest",
-      "round_to_multiple": "None",
+      "round_to_multiple": "16",
       "scale_to_side": "longest",
-      "scale_to_length": 2048,
+      "scale_to_length": 3072,
       "background_color": "#000000",
       "image": [
         "489",
@@ -193,6 +171,58 @@
     "class_type": "LayerUtility: ImageScaleByAspectRatio V2",
     "_meta": {
       "title": "图层工具：按宽高比缩放 V2"
+    }
+  },
+  "500": {
+    "inputs": {
+      "rgthree_comparer": {
+        "images": [
+          {
+            "name": "A",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_kxhcp_00041_.png&type=temp&subfolder=&rand=0.6511613636694851"
+          },
+          {
+            "name": "B",
+            "selected": true,
+            "url": "/api/view?filename=rgthree.compare._temp_kxhcp_00042_.png&type=temp&subfolder=&rand=0.6778694663491155"
+          }
+        ]
+      },
+      "image_a": [
+        "502",
+        0
+      ],
+      "image_b": [
+        "499",
+        0
+      ]
+    },
+    "class_type": "Image Comparer (rgthree)",
+    "_meta": {
+      "title": "图像对比"
+    }
+  },
+  "502": {
+    "inputs": {
+      "filename_prefix": "a2r26/ComfyUI",
+      "images": [
+        "475",
+        0
+      ]
+    },
+    "class_type": "SaveImage",
+    "_meta": {
+      "title": "保存图像"
+    }
+  },
+  "504": {
+    "inputs": {
+      "sigmas": "1.0, 0.978453, 0.954180, 0.926626, 0.895080, 0.845148, 0.704534, 0.414568, 0.150000,0"
+    },
+    "class_type": "ManualSigmas",
+    "_meta": {
+      "title": "自定义Sigmas"
     }
   }
 }

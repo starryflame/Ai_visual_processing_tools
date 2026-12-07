@@ -2,7 +2,7 @@
   "470": {
     "inputs": {
       "unet_name": "qwen_image_2.1_turbo_int8_convrot.safetensors",
-      "weight_dtype": "fp8_e4m3fn"
+      "weight_dtype": "default"
     },
     "class_type": "UNETLoader",
     "_meta": {
@@ -87,7 +87,7 @@
   },
   "487": {
     "inputs": {
-      "filename_prefix": "ComfyUI",
+      "filename_prefix": "qwen21edit/ComfyUI",
       "images": [
         "475",
         0

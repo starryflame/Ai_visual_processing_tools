@@ -191,6 +191,20 @@ TOOLS_CONFIG = {
             "desc": "批量将TXT文件中中文逗号(，)替换为英文逗号(,)并删除所有空格",
             "icon": "📝", "icon_color": "#A1887F",
             "ui": "cli"
+        },
+        {
+            "name": "硬链接去重瘦身",
+            "path": "tools/file_operations/hardlink_dedup/hardlink_dedup.py",
+            "desc": "扫描文件夹并把内容完全相同的图片合并为硬链接，释放重复占用的空间；默认预览，支持清单还原",
+            "icon": "🧹", "icon_color": "#4DB6AC",
+            "ui": "cli"
+        },
+        {
+            "name": "原图统一库迁移",
+            "path": "tools/file_operations/control_pool/control_pool_migrate.py",
+            "desc": "把已有任务的 control 原图统一收进原图库，原位置换成指向库的硬链接（不复制数据）；默认预览",
+            "icon": "🗄️", "icon_color": "#26A69A",
+            "ui": "cli"
         }
     ],
     "文档处理": [

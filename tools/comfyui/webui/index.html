@@ -28,6 +28,7 @@
       <div class="server-pill" id="server-pill" title="网页服务连接状态">
         <span class="dot" id="server-dot"></span><span id="server-text">已连接</span>
       </div>
+      <span id="remote-tag" class="tag tag-warn hidden" title="远程访问：已关闭历史记录与对比组浏览，仅保留控制台与实时预览">远程 · 省流</span>
       <button id="btn-drawer" class="btn ghost compact" type="button" title="打开对比组列表">
         <span class="btn-label">对比组</span><span class="badge" id="pair-badge">0</span>
       </button>
@@ -94,6 +95,23 @@
                 <button class="btn ghost small" type="button" data-browse="output">浏览</button>
               </div>
               <div class="hint" id="out-hint">生成图与原图副本会分开放置</div>
+
+              <label class="field-label" for="comfy-input-folder">ComfyUI input 文件夹</label>
+              <div class="path-row">
+                <input id="comfy-input-folder" class="text-input mono" type="text" spellcheck="false" placeholder="ComfyUI 的 input 目录（输入图临时链接放这里，跑完即删）">
+                <button class="btn ghost small" type="button" data-browse="comfy-input">浏览</button>
+              </div>
+              <div class="hint" id="comfy-input-hint">输入图会临时放入这里（同盘硬链接，跨盘临时副本），跑完一张自动删除，不再积累上传副本</div>
+
+              <label class="field-label" for="control-pool-folder">统一原图库</label>
+              <div class="path-row">
+                <input id="control-pool-folder" class="text-input mono" type="text" spellcheck="false" placeholder="所有原图统一存放到这个文件夹">
+                <button class="btn ghost small" type="button" data-browse="control-pool">浏览</button>
+              </div>
+              <div class="shuffle-row">
+                <label class="switch"><input type="checkbox" id="chk-control-pool"> 原图统一入库（输出目录只放链接）</label>
+              </div>
+              <div class="hint" id="control-pool-hint">每张原图在库里只存一份，任务输出目录只放硬链接；预览读 J:，删除任务目录也不会删除原图</div>
 
               <div class="shuffle-row">
                 <label class="switch"><input type="checkbox" id="chk-shuffle"> 乱序执行（固定顺序）</label>
@@ -252,7 +270,7 @@
             <span class="panel-name ellipsis" id="meta-input">—</span>
           </header>
           <div class="imgwrap">
-            <img id="img-input" alt="原图" decoding="async" draggable="false">
+            <img id="img-input" alt="原图" decoding="async" draggable="false" title="双击全屏预览">
             <div class="placeholder" id="ph-input">等待处理…暂无图片</div>
             <button class="zoom-badge hidden" type="button" title="滚轮缩放 · 拖动平移 · 点击还原" aria-label="还原图片缩放">100%</button>
           </div>
@@ -264,13 +282,18 @@
             <span class="panel-name ellipsis" id="meta-output">—</span>
           </header>
           <div class="imgwrap">
-            <img id="img-output" alt="生成图" decoding="async" draggable="false">
+            <img id="img-output" alt="生成图" decoding="async" draggable="false" title="双击全屏预览">
             <div class="placeholder" id="ph-output">等待处理…暂无图片</div>
             <button class="zoom-badge hidden" type="button" title="滚轮缩放 · 拖动平移 · 点击还原" aria-label="还原图片缩放">100%</button>
           </div>
         </section>
         <button id="edge-prev" class="edge-btn edge-prev" type="button" title="上一对（↑）" aria-label="上一对（↑）" aria-keyshortcuts="ArrowUp">◀</button>
         <button id="edge-next" class="edge-btn edge-next" type="button" title="下一对（↓）" aria-label="下一对（↓）" aria-keyshortcuts="ArrowDown">▶</button>
+
+        <div class="gen-progress hidden" id="gen-progress" aria-hidden="true">
+          <div class="gen-progress-fill" id="gen-progress-fill"></div>
+          <span class="gen-progress-label" id="gen-progress-label"></span>
+        </div>
 
         <button id="privacy-cover" class="privacy-cover" type="button" aria-label="画面已遮挡，点击显示图片内容">
           <span class="privacy-cover-card">
@@ -354,11 +377,11 @@
       <div class="semi-result" id="semi-result">
         <div class="semi-result-empty hidden" id="semi-result-empty">本次没有生成结果</div>
         <figure class="semi-fig in" id="semi-fig-in">
-          <div class="semi-imgwrap"><img id="semi-img-in" alt="本次原图" decoding="async"></div>
+          <div class="semi-imgwrap"><img id="semi-img-in" alt="本次原图" decoding="async" title="双击全屏预览"></div>
           <figcaption id="semi-cap-in">原图</figcaption>
         </figure>
         <figure class="semi-fig out" id="semi-fig-out">
-          <div class="semi-imgwrap"><img id="semi-img-out" alt="本次生成结果" decoding="async"></div>
+          <div class="semi-imgwrap"><img id="semi-img-out" alt="本次生成结果" decoding="async" title="双击全屏预览"></div>
           <figcaption id="semi-cap-out">生成图</figcaption>
         </figure>
       </div>
@@ -377,7 +400,7 @@
         <div class="semi-right">
           <div class="field-label">下一张输入预览</div>
           <div class="semi-next">
-            <img id="semi-next-img" alt="下一张输入预览" decoding="async">
+            <img id="semi-next-img" alt="下一张输入预览" decoding="async" title="双击全屏预览">
             <div class="placeholder hidden" id="semi-next-empty">没有更多图片</div>
           </div>
           <div class="semi-next-name mono ellipsis" id="semi-next-name">—</div>
@@ -388,6 +411,15 @@
   </div>
 
   <button id="btn-immersive-exit" class="btn ghost small immersive-exit hidden" type="button">退出沉浸模式 · Tab / Esc</button>
+
+  <div class="lightbox hidden" id="lightbox" role="dialog" aria-modal="true" aria-label="全屏预览图片">
+    <div class="lightbox-imgwrap">
+      <img id="lightbox-img" alt="全屏预览" decoding="async" draggable="false">
+      <button class="zoom-badge hidden" type="button" title="滚轮缩放 · 拖动平移 · 点击还原" aria-label="还原图片缩放">100%</button>
+    </div>
+    <button id="btn-lightbox-close" class="icon-btn lightbox-close" type="button" title="还原（再次双击图片或 Esc）" aria-label="还原图片显示">✕</button>
+    <div class="lightbox-hint">再次双击还原 · 滚轮缩放 · 拖动平移 · Esc 退出</div>
+  </div>
 
   <div class="toasts" id="toasts" aria-live="polite" aria-atomic="false"></div>
 </div>

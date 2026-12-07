@@ -63,10 +63,12 @@ from flask import Flask, jsonify, request, send_file, send_from_directory
 # anime2real_core.py（纯处理层，不依赖 tkinter）。
 from anime2real_core import (
     ComfyUIBatchProcessor,
+    ControlPool,
     DEFAULT_PRESETS,
     INPUT_EXTENSIONS,
     PRESETS_FILE as CORE_PRESETS_FILE,
     STATE_FILE as CORE_STATE_FILE,
+    cleanup_staged_inputs,
     list_input_images,
 )
 
@@ -85,6 +87,14 @@ VIEWER_STATE_FILE = Path(os.environ.get("ANIME2REAL_VIEWER_STATE_FILE")
 MODELS_ROOT = Path(os.environ.get("ANIME2REAL_MODELS_ROOT") or r"J:\models")
 LORAS_ROOT = MODELS_ROOT / "loras"
 CKPT_ROOT = MODELS_ROOT / "checkpoints"
+# ComfyUI 的 input 目录：输入图以临时链接放进去、跑完立刻删除。
+# 可在网页「文件夹」设置里修改；这里给默认值，开箱即用。
+DEFAULT_COMFY_INPUT_FOLDER = os.environ.get(
+    "ANIME2REAL_COMFY_INPUT",
+    r"J:\ComfyUI_Mie_2026_V9.0_Base_cu130\ComfyUI\input")
+# 统一原图库：所有任务的 control 原图都收在这里，任务里只放指向库的链接。
+DEFAULT_CONTROL_POOL_FOLDER = os.environ.get(
+    "ANIME2REAL_CONTROL_POOL", r"J:\save\control_pool")
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".gif"}
 INPUT_EXTS = tuple(INPUT_EXTENSIONS)
@@ -94,13 +104,18 @@ RUNNING_EDITABLE = {"prompt", "lora", "checkpoint",
 SETTINGS_KEYS = {"input_folder", "output_folder", "prompt", "workflow",
                  "lora", "checkpoint",
                  "resize_longest_edge", "resolution", "steps",
-                 "process_mode", "start_index", "shuffle_order"}
+                 "process_mode", "start_index", "shuffle_order",
+                 "comfy_input_folder", "control_pool_folder",
+                 "control_pool_enabled",
+                 "last_run"}
 
 DEFAULT_PORT = 8765
 DEFAULT_PROMPT = "transform the image to realistic photograph"
 SERVER_EPOCH = time.time_ns()
 
 app = Flask(__name__, static_folder=str(WEBUI_DIR), static_url_path="/static")
+# 前端资源更新后让浏览器重新验证，避免一直运行缓存里的旧版 app.js
+app.config["SEND_FILE_MAX_AGE_DEFAULT"] = 0
 try:
     app.json.ensure_ascii = False
     app.json.sort_keys = False
@@ -189,7 +204,12 @@ def default_settings():
         "process_mode": "全自动模式",
         "shuffle_order": False,
         "start_index": 0,
+        "comfy_input_folder": DEFAULT_COMFY_INPUT_FOLDER,
+        "control_pool_folder": DEFAULT_CONTROL_POOL_FOLDER,
+        "control_pool_enabled": True,
         "resume_file": "",
+        # 上一次（或正在进行的）运行摘要，供空闲时展示历史进度
+        "last_run": None,
         "updated": "",
     }
 
@@ -200,7 +220,8 @@ def normalize_settings(data):
     if not isinstance(data, dict):
         return s
 
-    for key in ("input_folder", "output_folder", "lora", "checkpoint"):
+    for key in ("input_folder", "output_folder", "comfy_input_folder",
+                "control_pool_folder", "lora", "checkpoint"):
         value = data.get(key)
         if isinstance(value, str):
             s[key] = value.strip()
@@ -223,10 +244,29 @@ def normalize_settings(data):
             "1", "true", "yes", "on")
     else:
         s["shuffle_order"] = bool(raw_shuffle)
+    # 统一原图库开关；兼容早期保存的 control_dedup 键。
+    raw_pool = data.get("control_pool_enabled",
+                        data.get("control_dedup", True))
+    if isinstance(raw_pool, str):
+        s["control_pool_enabled"] = raw_pool.strip().lower() in (
+            "1", "true", "yes", "on")
+    else:
+        s["control_pool_enabled"] = bool(raw_pool)
     s["start_index"] = max(0, _as_int(data.get("start_index"), 0))
     resume_file = data.get("resume_file")
     if isinstance(resume_file, str):
         s["resume_file"] = resume_file
+    raw_last = data.get("last_run")
+    if isinstance(raw_last, dict):
+        s["last_run"] = {
+            "success": max(0, _as_int(raw_last.get("success"), 0)),
+            "fail": max(0, _as_int(raw_last.get("fail"), 0)),
+            "total": max(0, _as_int(raw_last.get("total"), 0)),
+            "resumed_at": max(0, _as_int(raw_last.get("resumed_at"), 0)),
+            "completed": bool(raw_last.get("completed")),
+            "finished_at": max(
+                0.0, _as_float(raw_last.get("finished_at"), 0.0)),
+        }
     return s
 
 
@@ -238,14 +278,22 @@ def _json_body():
     return data if isinstance(data, dict) else {}
 
 
-def safe_file_in(base_dir, name):
-    """在 base_dir 内安全解析文件，阻止目录穿越。非法/不存在返回 None。"""
+def safe_file_in(base_dir, name, allow_symlink=False):
+    """在 base_dir 内安全解析文件，阻止目录穿越。非法/不存在返回 None。
+
+    allow_symlink=True 时允许 base_dir 里的符号链接指向别处——control 图默认
+    用链接存储（指向输入文件夹），必须能读出来。name 仍只能是纯文件名，
+    不会引入路径穿越；对比图入口还会额外限制图片扩展名。
+    """
     if not base_dir:
         return None
     if not name or name != os.path.basename(name) or ".." in name:
         return None
     try:
         base = Path(base_dir).resolve()
+        if allow_symlink:
+            f = base / name
+            return f if f.is_file() else None
         f = (base / name).resolve()
         if os.path.commonpath([os.path.normcase(str(base)),
                                os.path.normcase(str(f))]) \
@@ -446,6 +494,80 @@ def update_presets(action, text):
 # 批量处理引擎
 # ============================================================
 
+def _read_image_size(path):
+    """只解析文件头读取图片宽高，不依赖 PIL；识别失败返回 None。
+
+    支持 PNG / JPEG（批量输入最常见的格式），WebP 交给调用方退回全局平均。
+    """
+    try:
+        with open(path, "rb") as f:
+            head = f.read(64)
+            if head.startswith(b"\x89PNG\r\n\x1a\n"):
+                if head[12:16] == b"IHDR" and len(head) >= 24:
+                    w = int.from_bytes(head[16:20], "big")
+                    h = int.from_bytes(head[20:24], "big")
+                    if w and h:
+                        return w, h
+                return None
+            if not head.startswith(b"\xff\xd8"):
+                return None
+            f.seek(2)
+            while True:
+                marker = f.read(2)
+                if len(marker) < 2 or marker[0] != 0xFF:
+                    return None
+                code = marker[1]
+                if code == 0xD8 or code == 0x01 or 0xD0 <= code <= 0xD7:
+                    continue
+                if code == 0xD9 or code == 0xDA:
+                    return None
+                seg = f.read(2)
+                if len(seg) < 2:
+                    return None
+                seg_len = int.from_bytes(seg, "big")
+                if seg_len < 2:
+                    return None
+                if code in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
+                            0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                    data = f.read(5)
+                    if len(data) < 5:
+                        return None
+                    h = int.from_bytes(data[1:3], "big")
+                    w = int.from_bytes(data[3:5], "big")
+                    return (w, h) if w and h else None
+                f.seek(seg_len - 2, 1)
+    except OSError:
+        return None
+
+
+# 生成时间按“输出分辨率”分组统计。工作流只把最长边缩放到固定值
+# （如 2048），另一条边随原图比例变化；因此只需对能变的短边按区间
+# 分桶，避免每张不同比例都自成一组、样本过于稀疏。
+_RES_BUCKET_STEP = 128
+
+
+def _resolution_bucket(path, longest_edge):
+    """按图片实际生成分辨率分组：输入图按工作流的“最长边缩放”规则
+    推算输出尺寸，短边向下取整到 _RES_BUCKET_STEP 的区间作为分组键
+    （键形如 "2048x1152"，覆盖短边 1152–1279）。失败返回空串。"""
+    size = _read_image_size(path)
+    if not size:
+        return ""
+    w, h = size
+    try:
+        longest = int(longest_edge)
+    except (TypeError, ValueError):
+        longest = 0
+    if longest < 64:
+        return f"{w}x{h}"
+    if w >= h:
+        short = max(1, round(h * longest / w))
+    else:
+        short = max(1, round(w * longest / h))
+    bucket = (short // _RES_BUCKET_STEP) * _RES_BUCKET_STEP
+    return f"{longest}x{bucket}"
+
+
 class BatchRunner:
     """在后台线程里跑批量任务，提供线程安全的快照与运行控制。"""
 
@@ -472,6 +594,12 @@ class BatchRunner:
         self.current_started = None
         self.success = 0
         self.fail = 0
+        # 本次运行已完成图片的生成耗时累计，用于预测下一张的完成时间；
+        # 按输出分辨率分组统计，同分辨率的预测更准确
+        self.gen_seconds = 0.0
+        self.gen_count = 0
+        self.gen_stats = {}
+        self.current_res_key = ""
         self.started_at = None
         self.finished_at = None
         self.last_result = None
@@ -526,6 +654,17 @@ class BatchRunner:
                 progress = min(self.index + 1, self.total) / self.total * 100
             semi = copy.deepcopy(self.semi_payload) \
                 if self.waiting_semi else None
+            global_avg = (self.gen_seconds / self.gen_count
+                          if self.gen_count else None)
+            # 当前图片优先用相同分辨率的平均值，没有样本再退回全局平均
+            hit = (self.gen_stats.get(self.current_res_key)
+                   if self.current_res_key else None)
+            res_avg = (hit[0] / hit[1]) if hit and hit[1] else None
+            avg = res_avg if res_avg is not None else global_avg
+            avg_seconds = round(avg, 2) if avg is not None else None
+            current_elapsed = (
+                round(max(0.0, time.time() - self.current_started), 2)
+                if self.current_started is not None else None)
             return {
                 "ok": True,
                 "server_epoch": SERVER_EPOCH,
@@ -542,6 +681,8 @@ class BatchRunner:
                 "progress": progress,
                 "current_file": self.current_file,
                 "current_started": self.current_started,
+                "current_elapsed": current_elapsed,
+                "avg_seconds": avg_seconds,
                 "success": self.success,
                 "fail": self.fail,
                 "started_at": self.started_at,
@@ -576,6 +717,10 @@ class BatchRunner:
         if not output_folder:
             return False, "请选择输出文件夹"
 
+        comfy_input_folder = (s.get("comfy_input_folder") or "").strip()
+        comfy_input_ok = bool(comfy_input_folder) and os.path.isdir(
+            comfy_input_folder)
+
         images = list_input_images(input_folder,
                                    shuffle=bool(s.get("shuffle_order")))
         if not images:
@@ -606,15 +751,25 @@ class BatchRunner:
         except OSError as e:
             return False, f"无法创建输出目录：{e}"
 
-        preflight_warning = ""
+        # 统一原图库：control 图按 SHA-256 入库，任务里只放指向库的链接。
+        pool_enabled = bool(s.get("control_pool_enabled", True))
+        pool_folder = (s.get("control_pool_folder") or "").strip()
+        control_pool = None
+        if pool_enabled and pool_folder:
+            try:
+                control_pool = ControlPool(pool_folder)
+            except Exception:
+                control_pool = None
+
+        # ComfyUI 未连接时直接拒绝启动。否则每张图都会瞬间连接失败、
+        # 被记为失败并推进断点，相当于把整批图片白白“烧”掉。
         try:
             requests.get(f"http://{self.comfy_address}/system_stats",
                          timeout=2)
         except requests.RequestException:
-            preflight_warning = (
-                f"⚠ 无法连接 ComfyUI（{self.comfy_address}），"
-                "任务仍会启动，处理时会自动重试"
-            )
+            return False, (
+                f"ComfyUI 未连接（{self.comfy_address}），"
+                "请先启动 ComfyUI 再开始处理")
 
         with self.lock:
             if self.running:
@@ -633,11 +788,17 @@ class BatchRunner:
             self.processor = processor
             self.input_folder = input_folder
             self.output_folder = output_folder
+            self.comfy_input_folder = comfy_input_folder if comfy_input_ok else ""
+            self.control_pool = control_pool
             self.mode = s["process_mode"]
             self.index = start
             self.total = len(images)
             self.success = 0
             self.fail = 0
+            self.gen_seconds = 0.0
+            self.gen_count = 0
+            self.gen_stats = {}
+            self.current_res_key = ""
             self.current_file = images[start]
             self.current_started = None
             self.started_at = time.time()
@@ -653,6 +814,17 @@ class BatchRunner:
                      f"（{s['process_mode']}）")
             self.log(f"   输入：{input_folder}")
             self.log(f"   输出：{output_folder}")
+            if comfy_input_folder:
+                self.log("   ComfyUI input：" + comfy_input_folder
+                         + ("" if comfy_input_ok else "（不可用，将退回旧版上传）"))
+            if control_pool is not None and control_pool.enabled:
+                self.log(f"   原图库：{pool_folder}"
+                         f"（已收录 {len(control_pool.entries)} 个内容）")
+            elif pool_enabled:
+                self.log("   原图库：路径为空，control 图将按普通副本保存",
+                         "warn")
+            else:
+                self.log("   原图库：未启用，control 图按普通副本保存")
             if s.get("shuffle_order"):
                 self.log("   顺序：固定乱序（文件名哈希，每次一致）")
             params = []
@@ -664,8 +836,6 @@ class BatchRunner:
             self.log(f"   工作流：{s['workflow']} · " + " · ".join(params))
             if processor.has_lora_node:
                 self.log(f"   LoRA：{s['lora']}")
-            if preflight_warning:
-                self.log(preflight_warning, "warn")
 
             self._thread = threading.Thread(
                 target=self._run,
@@ -819,8 +989,19 @@ class BatchRunner:
             self.last_result = data
 
     def _save_progress(self, index):
+        # 断点和运行摘要一起落盘：服务中断/重启后仍能看到已有进度
+        with self.lock:
+            summary = {
+                "success": self.success,
+                "fail": self.fail,
+                "total": self.total,
+                "resumed_at": index,
+                "completed": False,
+                "finished_at": 0.0,
+            }
         try:
-            self.store.update({"start_index": index}, save=True)
+            self.store.update(
+                {"start_index": index, "last_run": summary}, save=True)
         except OSError as e:
             self.log(f"⚠ 保存断点失败：{e}", "warn")
 
@@ -828,6 +1009,16 @@ class BatchRunner:
         total = len(images)
         i = start
         reason = "done"
+
+        # 清理上次异常退出可能留在 ComfyUI input 的本工具临时文件
+        comfy_input = getattr(self, "comfy_input_folder", "")
+        if comfy_input:
+            try:
+                stale = cleanup_staged_inputs(comfy_input)
+            except Exception:
+                stale = 0
+            if stale:
+                self.log(f"清理 ComfyUI input 残留临时文件 {stale} 个", "warn")
 
         try:
             while i < total:
@@ -854,10 +1045,13 @@ class BatchRunner:
 
                 filename = images[i]
                 input_path = os.path.join(self.input_folder, filename)
+                # 用本张实际生效的缩放设置推算输出分辨率，作为统计分组
+                res_key = _resolution_bucket(input_path, resize)
                 with self.lock:
                     self.index = i
                     self.current_file = filename
                     self.current_started = time.time()
+                    self.current_res_key = res_key
 
                 # 断点先落盘：处理这张时若断电，下次启动会从这张重新开始
                 self._save_progress(i)
@@ -879,6 +1073,9 @@ class BatchRunner:
                         resolution_value=resolution,
                         steps_value=steps,
                         stop_check=self.stop_event.is_set,
+                        comfy_input_folder=getattr(
+                            self, "comfy_input_folder", ""),
+                        control_pool=getattr(self, "control_pool", None),
                     )
                 except Exception as e:  # 单张异常不拖垮整个批次
                     ok, result = False, f"处理异常：{e}"
@@ -886,6 +1083,7 @@ class BatchRunner:
                 if self.stop_event.is_set():
                     with self.lock:
                         self.current_started = None
+                        self.current_res_key = ""
                         if ok:
                             # 停止请求发出时这张刚好生成完成，仍计入成功
                             self.success += 1
@@ -898,10 +1096,37 @@ class BatchRunner:
                     reason = "stopped"
                     break
 
+                # ComfyUI 在运行中断线：中止批次但不推进断点，
+                # ComfyUI 恢复后从这张继续，避免整批图片被连续标记失败
+                if not ok and str(result).startswith("ComfyUI 连接失败"):
+                    with self.lock:
+                        self.current_started = None
+                        self.current_res_key = ""
+                        self.fail += 1
+                    self._record_result(filename, False, result)
+                    self.log(f"✗ {filename} - {result}", "err")
+                    self.log("⏸ ComfyUI 连接中断，批次已中止；"
+                             "断点保留，恢复后将从这张继续", "warn")
+                    reason = "error"
+                    break
+
                 if ok:
+                    now = time.time()
                     with self.lock:
                         self.success += 1
+                        if self.current_started is not None:
+                            duration = max(0.0, now - self.current_started)
+                            self.gen_seconds += duration
+                            self.gen_count += 1
+                            key = self.current_res_key or ""
+                            item = self.gen_stats.get(key)
+                            if item is None:
+                                self.gen_stats[key] = [duration, 1]
+                            else:
+                                item[0] += duration
+                                item[1] += 1
                         self.current_started = None
+                        self.current_res_key = ""
                     self._record_result(filename, True, result)
                     self.log(f"✓ {filename} → {Path(result).name}", "ok")
                 else:
@@ -932,11 +1157,6 @@ class BatchRunner:
         if i < total:
             resumed_at = max(0, min(i, total - 1))
 
-        try:
-            self.store.update({"start_index": resumed_at}, save=True)
-        except OSError as e:
-            self.log(f"⚠ 保存断点失败：{e}", "warn")
-
         finished_normally = (i >= total) and reason != "error"
         with self.lock:
             self.running = False
@@ -944,6 +1164,7 @@ class BatchRunner:
             self.waiting_semi = False
             self.stopping = False
             self.current_started = None
+            self.current_res_key = ""
             self.finished_at = time.time()
             self.completed = finished_normally
             self.semi_payload = None
@@ -954,6 +1175,20 @@ class BatchRunner:
                 f"成功 {self.success} · 失败 {self.fail} · "
                 f"共 {self.total} 张"
             )
+            last_run = {
+                "success": self.success,
+                "fail": self.fail,
+                "total": self.total,
+                "resumed_at": resumed_at,
+                "completed": finished_normally,
+                "finished_at": self.finished_at,
+            }
+
+        try:
+            self.store.update(
+                {"start_index": resumed_at, "last_run": last_run}, save=True)
+        except OSError as e:
+            self.log(f"⚠ 保存断点失败：{e}", "warn")
 
         if finished_normally:
             self.log(f"🎉 处理完成：{self.last_summary}", "ok")
@@ -1087,12 +1322,25 @@ def viewer_scan_options(job):
 
 
 def safe_image_file(job, side, name):
-    """解析对比图路径，并阻止目录穿越。"""
+    """解析对比图路径，并阻止目录穿越。允许 control 图是链接。"""
     if side not in ("control", "target"):
         return None
     if not job:
         return None
-    return safe_file_in(Path(job) / side, name)
+    if Path(name).suffix.lower() not in IMAGE_EXTS:
+        return None
+    return safe_file_in(Path(job) / side, name, allow_symlink=True)
+
+
+# 图片 URL 自带 t=mtime，文件变化时 URL 会变，因此可以长期缓存；
+# 同一张历史图片重复浏览时浏览器直接使用缓存，不再走网络。
+IMAGE_CACHE_CONTROL = "private, max-age=604800, immutable"
+
+
+def send_image_file(path):
+    resp = send_file(path, conditional=True)
+    resp.headers["Cache-Control"] = IMAGE_CACHE_CONTROL
+    return resp
 
 
 # ============================================================
@@ -1115,6 +1363,47 @@ def get_lan_ips():
     except OSError:
         pass
     return sorted(ips)
+
+
+_LOCAL_ADDRESS_CACHE = {"t": 0.0, "addrs": set()}
+
+
+def _local_addresses():
+    """服务端自身的网卡地址，缓存 60 秒，网络切换后自动刷新。"""
+    now = time.time()
+    if now - _LOCAL_ADDRESS_CACHE["t"] > 60:
+        _LOCAL_ADDRESS_CACHE["addrs"] = set(get_lan_ips())
+        _LOCAL_ADDRESS_CACHE["t"] = now
+    return _LOCAL_ADDRESS_CACHE["addrs"]
+
+
+def client_is_local():
+    """判断请求是否来自本机：回环地址或服务端自身的网卡 IP。
+
+    远程（平板/手机/其他电脑）访问时返回 False，界面进入省流模式，
+    关闭历史目录与对比组浏览，只保留控制台与实时预览。
+    """
+    addr = (request.remote_addr or "").strip().lower()
+    if not addr:
+        return False
+    # IPv4-mapped IPv6（如 ::ffff:127.0.0.1 / ::ffff:192.168.x.x）
+    plain = addr[7:] if addr.startswith("::ffff:") else addr
+    if (plain == "::1" or plain == "localhost"
+            or plain.startswith("127.")):
+        return True
+    try:
+        return plain in {ip.lower() for ip in _local_addresses()}
+    except Exception:
+        return False
+
+
+def _same_path(a, b):
+    """比较两个路径是否指向同一位置（忽略大小写与分隔符差异）。"""
+    try:
+        return (os.path.normcase(os.path.normpath(a))
+                == os.path.normcase(os.path.normpath(b)))
+    except (TypeError, ValueError):
+        return False
 
 
 def _clean_extra_dirs(value):
@@ -1254,10 +1543,19 @@ def api_config():
     checkpoints, ckpt_warning = scan_checkpoint_models(
         force=reload_requested)
 
+    # 远程访问只暴露当前输出目录用于实时预览，不返回历史浏览记录
+    local_client = client_is_local()
+    viewer = resolve_viewer_settings()
+    if not local_client:
+        auto = detect_output_folder()
+        viewer = {"root": auto, "job": auto, "manual": False,
+                  "detected": auto, "extras": []}
+
     return jsonify(
         ok=True,
         comfy=RUNNER.comfy_address,
         server_epoch=SERVER_EPOCH,
+        local_client=local_client,
         workflows=workflows,
         default_workflow=_first_workflow(),
         loras=loras,
@@ -1267,7 +1565,7 @@ def api_config():
         checkpoint_default=r"Qwen-Image-Edit-Remix-AIO-v2.0.safetensors",
         presets=load_presets(),
         settings=STORE.payload(),
-        viewer=resolve_viewer_settings(),
+        viewer=viewer,
         modes=list(MODES),
         input_exts=list(INPUT_EXTS),
         models_root=str(MODELS_ROOT),
@@ -1416,11 +1714,16 @@ def api_comfy_status():
 @app.route("/api/input-image")
 def api_input_image():
     name = request.args.get("name", "")
+    retry = (request.args.get("retry", "") or "").strip()
     folder = STORE.get().get("input_folder", "")
     f = safe_file_in(folder, name)
     if f is None:
+        tag = f"重试 {retry}" if retry else "首次"
+        _console_write(f"⚠ 原图请求失败：input/{name}（{tag}）")
         return "Not Found", 404
-    return send_file(f, conditional=True, max_age=0)
+    if retry:
+        _console_write(f"✅ 原图重试成功：input/{name}（重试 {retry}）")
+    return send_image_file(f)
 
 
 # ============================================================
@@ -1434,6 +1737,9 @@ def api_settings():
 
 @app.route("/api/save", methods=["POST"])
 def api_save():
+    if not client_is_local():
+        return jsonify(ok=False, local_client=False,
+                       error="远程访问模式不能修改对比浏览设置"), 403
     data = _json_body()
     if data is None:
         return jsonify(ok=False, error="需要 JSON 请求"), 415
@@ -1548,6 +1854,9 @@ def api_dirs():
 
 @app.route("/api/jobs")
 def api_jobs():
+    if not client_is_local():
+        return jsonify(ok=False, local_client=False,
+                       error="远程访问模式不支持浏览历史目录"), 403
     root = request.args.get("root", "")
     rp = Path(root)
     jobs = []
@@ -1577,10 +1886,21 @@ def api_state():
     root = request.args.get("root", "")
     job = request.args.get("job", "")
     view = request.args.get("view", "")
+    local_client = client_is_local()
+    if not local_client:
+        # 远程只允许查看当前输出目录的最新一张，忽略历史目录与指定 pair
+        job = detect_output_folder()
+        root = job
+        view = ""
+        if not job:
+            return jsonify(ok=True, local_client=False, root="", job="",
+                           exists=False, count=0, latest=None,
+                           view_pair=None)
     jp = Path(job) if job else Path(root)
     if not jp.is_dir():
-        return jsonify(ok=True, root=root, job=job, exists=False,
-                       count=0, latest=None, view_pair=None)
+        return jsonify(ok=True, local_client=local_client, root=root,
+                       job=job, exists=False, count=0, latest=None,
+                       view_pair=None)
     input_dir, shuffle = viewer_scan_options(job or root)
     pairs = scan_pairs(jp, input_dir=input_dir, shuffle=shuffle)
     # 跟随最新取生成时间最晚的一张；一张都没生成时退回第一条待处理原图
@@ -1591,13 +1911,16 @@ def api_state():
     # 生成完成后，前端不用翻页就能原地刷新
     view_pair = (next((p for p in pairs if p["name"] == view), None)
                  if view else None)
-    return jsonify(ok=True, root=root, job=job, exists=True,
-                   count=len(pairs),
+    return jsonify(ok=True, local_client=local_client, root=root, job=job,
+                   exists=True, count=len(pairs),
                    latest=latest, view_pair=view_pair)
 
 
 @app.route("/api/pairs")
 def api_pairs():
+    if not client_is_local():
+        return jsonify(ok=False, local_client=False, pairs=[],
+                       error="远程访问模式不支持浏览对比组"), 403
     job = request.args.get("job", "")
     jp = Path(job)
     if not jp.is_dir():
@@ -1613,10 +1936,22 @@ def api_image():
     job = request.args.get("job", "")
     side = request.args.get("side", "")
     name = request.args.get("name", "")
+    retry = (request.args.get("retry", "") or "").strip()
+    tag = f"重试 {retry}" if retry else "首次"
+    if not client_is_local():
+        # 远程仅允许读取当前输出目录内的图片，避免从历史目录拉取图片流量
+        allowed = detect_output_folder()
+        if not allowed or not _same_path(job, allowed):
+            if retry:
+                _console_write(f"⚠ 远程图片重试被拒绝：{side}/{name}（{tag}）")
+            return "Forbidden", 403
     f = safe_image_file(job, side, name)
     if f is None:
+        _console_write(f"⚠ 图片请求失败：{side}/{name}（{tag}）")
         return "Not Found", 404
-    return send_file(f, conditional=True, max_age=0)
+    if retry:
+        _console_write(f"✅ 图片重试成功：{side}/{name}（{tag}）")
+    return send_image_file(f)
 
 
 # ============================================================

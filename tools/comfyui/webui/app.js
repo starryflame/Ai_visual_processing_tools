@@ -6,9 +6,14 @@
 
 const $ = (id) => document.getElementById(id);
 
+// 用于确认浏览器实际加载到的是哪一版前端（排查缓存问题）
+const A2R_BUILD = "2026-12-06-retry-3";
+console.info(`[漫转写实] 前端已加载 ${A2R_BUILD} · 图片自动重试已启用`);
+
 const state = {
   config: null,
   settings: null,
+  localClient: true,
   viewer: { root: "", job: "", manual: false, detected: "", extras: [] },
   jobs: [],
   pairState: null,
@@ -37,8 +42,13 @@ const state = {
   immersive: false,
   sidebarOpen: false,
   drawerOpen: false,
+  lightboxOpen: false,
+  lightboxPrevFocus: null,
   startPending: false,
   navLast: 0,
+  genAvg: null,
+  genElapsedBase: null,
+  genTickBase: 0,
 };
 
 const PHASE_LABEL = {
@@ -97,6 +107,129 @@ function imgURL(job, side, name, mtime) {
 function inputImgURL(name, mtime) {
   return "/api/input-image?name=" + encodeURIComponent(name || "")
     + "&t=" + Math.round(Number(mtime) || 0);
+}
+
+/* ---------------- 图片加载与自动重试 ---------------- */
+
+const IMG_RETRY_DELAYS = [800, 1800, 4000, 8000];
+// 图片请求可能挂起而不触发 error（例如文件还在写入/连接卡住），超时按失败处理
+const IMG_LOAD_TIMEOUT = 12000;
+
+/**
+ * 加载图片，失败后按退避间隔自动重试。
+ * opts: { onLoad, onRetry(attempt, max), onFail }
+ */
+function loadImage(img, url, opts = {}) {
+  if (!img || !url) return;
+  img._load = { url, opts };
+  // 开始加载不同的地址后，之前那张图的"已加载"标记立即失效，
+  // 避免加载失败恢复时误以为旧图就是当前地址而跳过重载
+  if (img._loadBase && img._loadBase !== url) img._loadedBase = "";
+  img._loadBase = url;
+  const token = (img._loadToken || 0) + 1;
+  img._loadToken = token;
+  clearTimeout(img._retryTimer);
+  img._retryTimer = null;
+  clearTimeout(img._loadTimer);
+  img._loadTimer = null;
+  img._loadFirstAt = performance.now();
+  let attempt = 0;
+  let failHandled = false; // 同一次请求的 error 与超时只处理一次
+  const stale = () => img._loadToken !== token;
+
+  const clearLoadTimer = () => {
+    clearTimeout(img._loadTimer);
+    img._loadTimer = null;
+  };
+
+  const failed = () => {
+    if (stale() || failHandled) return;
+    failHandled = true;
+    clearLoadTimer();
+    if (attempt < IMG_RETRY_DELAYS.length) {
+      const delay = IMG_RETRY_DELAYS[attempt];
+      attempt += 1;
+      clearTimeout(img._retryTimer);
+      img._retryTimer = setTimeout(assign, delay);
+      if (opts.onRetry) opts.onRetry(attempt, IMG_RETRY_DELAYS.length);
+    } else {
+      img.dataset.loadFailed = "1";
+      console.warn(`[图片重试] ${img.id || img.alt || "image"} 多次重试仍失败，等待自动刷新`, url);
+      if (opts.onFail) opts.onFail();
+    }
+  };
+
+  const assign = () => {
+    if (stale()) return;
+    failHandled = false;
+    img.dataset.loadFailed = "0";
+    if (attempt === 0) {
+      img.src = url;
+    } else {
+      const sep = url.includes("?") ? "&" : "?";
+      img.src = `${url}${sep}retry=${attempt}&_=${Date.now()}`;
+      console.info(
+        `[图片重试] ${img.id || img.alt || "image"} 第 ${attempt}/${IMG_RETRY_DELAYS.length} 次`,
+        img.src,
+      );
+    }
+    img._wantedSrc = img.src;
+    img._loadStartedAt = performance.now();
+    clearLoadTimer();
+    img._loadTimer = setTimeout(failed, IMG_LOAD_TIMEOUT);
+  };
+
+  img.onload = () => {
+    if (stale()) return;
+    failHandled = false;
+    clearTimeout(img._retryTimer);
+    img._retryTimer = null;
+    clearLoadTimer();
+    img._loadStartedAt = 0;
+    img._loadFirstAt = 0;
+    img._loadedSrc = img.src;
+    img._wantedSrc = img.src;
+    img._loadedBase = url;
+    delete img.dataset.loadFailed;
+    if (opts.onLoad) opts.onLoad();
+  };
+
+  img.onerror = failed;
+  assign();
+}
+
+/** 取消某张图片的待定重试，避免切换图片后旧请求回写状态 */
+function cancelImageLoad(img) {
+  if (!img) return;
+  img._loadToken = (img._loadToken || 0) + 1;
+  clearTimeout(img._retryTimer);
+  img._retryTimer = null;
+  clearTimeout(img._loadTimer);
+  img._loadTimer = null;
+  img._loadStartedAt = 0;
+  img._loadFirstAt = 0;
+  img._wantedSrc = "";
+  img._loadedSrc = "";
+  img._loadBase = "";
+  img._loadedBase = "";
+  img.onload = null;
+  img.onerror = null;
+  img._load = null;
+  delete img.dataset.loadFailed;
+}
+
+function retryImage(img) {
+  if (!img || !img._load) return false;
+  loadImage(img, img._load.url, img._load.opts);
+  return true;
+}
+
+/** 连接恢复或服务重启后，只重试当前处于失败状态的图片 */
+function retryFailedImages(ids) {
+  for (const id of ids) {
+    const img = $(id);
+    if (img && img.dataset.loadFailed === "1") retryImage(img);
+  }
 }
 
 async function getJSON(url, timeout = 12000) {
@@ -160,6 +293,7 @@ function isEditable(el) {
 
 async function boot() {
   initImageZoom();
+  initLightbox();
   bindEvents();
   initGroupDrawers();
   initPrivacyCover();
@@ -169,7 +303,9 @@ async function boot() {
   pollComfy();
   setInterval(pollComfy, 15000);
   setInterval(tickElapsed, 500);
+  setInterval(updateGenProgress, 200);
   setInterval(autoFollowOutput, 12000);
+  setInterval(recoverStalledPreview, 5000);
   pollStatus();
   pollPairs();
 
@@ -192,9 +328,20 @@ async function boot() {
 
 function applyConfig(cfg) {
   state.config = cfg;
+  state.localClient = cfg.local_client !== false;
   state.viewer = cfg.viewer || { root: "", job: "", manual: false, detected: "", extras: [] };
   if (!Array.isArray(state.viewer.extras)) state.viewer.extras = [];
   state.serverEpoch = cfg.server_epoch;
+
+  // 远程省流模式：隐藏历史目录与对比组入口，只保留控制台与实时预览
+  document.body.classList.toggle("remote-mode", !state.localClient);
+  const remoteTag = $("remote-tag");
+  if (remoteTag) remoteTag.classList.toggle("hidden", state.localClient);
+  if (!state.localClient) {
+    state.follow = true;
+    state.viewer.manual = false;
+    state.viewer.extras = [];
+  }
 
   // 处理模式
   const modeSel = $("mode");
@@ -223,7 +370,12 @@ function applyConfig(cfg) {
   if (state.semiToken) renderPresets("semi");
 
   updateBrowseUI();
-  loadJobs(state.viewer.job || "", { quiet: true });
+  if (state.localClient) {
+    loadJobs(state.viewer.job || "", { quiet: true });
+  } else {
+    // 远程模式跳过历史目录扫描，只轮询当前输出的实时预览
+    refreshPairState(true);
+  }
   refreshInputCount();
   initLogEmpty();
   setSaveState(`已载入上次参数 · ${fmtClock(new Date())}`);
@@ -236,6 +388,9 @@ function applySettingsToUI(s) {
   if (!s) return;
   $("in-folder").value = s.input_folder || "";
   $("out-folder").value = s.output_folder || "";
+  $("comfy-input-folder").value = s.comfy_input_folder || "";
+  $("control-pool-folder").value = s.control_pool_folder || "";
+  $("chk-control-pool").checked = s.control_pool_enabled !== false;
   $("prompt").value = s.prompt || "";
   setSelectValue($("mode"), s.process_mode);
   // 工作流文件被删掉后服务端不再下发该选项，不要把失效的工作流名加回下拉框
@@ -358,6 +513,9 @@ function collectSettings() {
   return {
     input_folder: $("in-folder").value.trim(),
     output_folder: $("out-folder").value.trim(),
+    comfy_input_folder: $("comfy-input-folder").value.trim(),
+    control_pool_folder: $("control-pool-folder").value.trim(),
+    control_pool_enabled: $("chk-control-pool").checked,
     prompt: $("prompt").value,
     workflow: $("workflow").value,
     lora: $("lora").value || "",
@@ -406,6 +564,7 @@ function mergeServerMeta(settings) {
   state.settings.input_count = settings.input_count;
   state.settings.start_max = settings.start_max;
   state.settings.resume_file = settings.resume_file;
+  state.settings.last_run = settings.last_run;
   state.settings.updated = settings.updated;
   updateFolderHints();
 }
@@ -610,6 +769,10 @@ async function pollStatus() {
       state.logSeq = 0;
       clearLogDisplay();
       d = await getJSON("/api/status?since=0", 12000);
+      // 重启期间加载失败的图片不会自己恢复，这里统一重试并刷新预览
+      retryFailedImages(["img-input", "img-output", "semi-img-in",
+                         "semi-img-out", "semi-next-img", "lightbox-img"]);
+      refreshPairState(true);
     } else if (state.serverEpoch == null) {
       state.serverEpoch = d.server_epoch;
     }
@@ -642,6 +805,7 @@ function handleStatus(d) {
   updateRunCard(d);
   updateDock(d);
   syncControls(d);
+  syncGenProgress(d);
 
   // 运行结束的瞬间：同步断点参数 + 刷新预览
   if (ACTIVE_PHASES.has(prev) && d.phase === "idle") {
@@ -707,17 +871,50 @@ function updatePhaseUI(d) {
   cmp.classList.toggle("stopping", phase === "stopping");
 }
 
+/** 空闲且本次服务进程没有运行记录时，用持久化的上次进度填充卡片 */
+function idleHistory(d) {
+  if ((d.phase || "idle") !== "idle" || Number(d.total)) return null;
+  const s = state.settings || {};
+  const lr = s.last_run;
+  if (lr && typeof lr === "object" && Number(lr.total) > 0) {
+    const total = Math.max(0, Math.floor(Number(lr.total) || 0));
+    const done = lr.completed
+      ? total
+      : Math.max(0, Math.min(total, Math.floor(Number(lr.resumed_at) || 0)));
+    return {
+      total, done, completed: !!lr.completed, fromLastRun: true,
+      success: Math.max(0, Number(lr.success) || 0),
+      fail: Math.max(0, Number(lr.fail) || 0),
+      finishedAt: Number(lr.finished_at) || 0,
+    };
+  }
+  // 旧状态文件没有 last_run 时，退回用断点索引估算
+  const total = Math.max(0, Math.floor(Number(s.input_count) || 0));
+  if (!total) return null;
+  let start = Number($("start-index").value);
+  if (!Number.isFinite(start)) start = Number(s.start_index) || 0;
+  start = Math.max(0, Math.min(total, Math.floor(start) || 0));
+  return {
+    total, done: start, completed: false, fromLastRun: false,
+    success: 0, fail: 0, finishedAt: 0,
+  };
+}
+
 function updateRunCard(d) {
   const phase = d.phase || "idle";
   const total = Number(d.total) || 0;
   const index = Number(d.index) || 0;
+  // 本次服务进程还没跑过任务时，用持久化的上次运行摘要填充进度
+  const hist = total ? null : idleHistory(d);
 
   $("rail-phase-text").textContent = PHASE_LABEL[phase] || "空闲";
   $("rail-phase-text").className = phase;
 
   $("run-stats").textContent = total
     ? `成功 ${d.success} · 失败 ${d.fail}`
-    : "—";
+    : (hist && hist.fromLastRun
+      ? `上次 成功 ${hist.success} · 失败 ${hist.fail}`
+      : "—");
 
   const bar = $("rail-progress");
   if (phase === "waiting" || phase === "paused") bar.className = "progress " + phase;
@@ -727,9 +924,13 @@ function updateRunCard(d) {
     bar.className = (Number(d.fail) || 0) > 0
       ? "progress warn-done"
       : "progress completed";
+  } else if (phase === "idle" && hist) {
+    bar.className = hist.completed ? "progress completed" : "progress";
   } else bar.className = "progress";
 
-  const pct = total ? Math.min(100, Math.max(0, Number(d.progress) || 0)) : 0;
+  const pct = total
+    ? Math.min(100, Math.max(0, Number(d.progress) || 0))
+    : (hist && hist.total ? Math.min(100, hist.done / hist.total * 100) : 0);
   $("rail-progress-fill").style.width = pct + "%";
 
   let text = "准备就绪";
@@ -745,9 +946,15 @@ function updateRunCard(d) {
     } else {
       text = d.last_summary || (d.completed ? "全部完成" : "准备就绪");
     }
+  } else if (hist) {
+    text = hist.completed
+      ? `上次完成：共 ${hist.total} 张`
+      : `上次进度 ${hist.done}/${hist.total} · 下次从第 ${hist.done + 1} 张继续`;
   }
   $("rail-progress-text").textContent = text;
-  $("rail-progress-text").title = text;
+  $("rail-progress-text").title = (hist && hist.finishedAt)
+    ? `${text} · ${fmtTime(hist.finishedAt)}`
+    : text;
   updateElapsed(d);
 
   const startBtn = $("btn-start");
@@ -781,10 +988,62 @@ function tickElapsed() {
   updateElapsed(state.lastStatus);
 }
 
+function syncGenProgress(d) {
+  state.genAvg = Number(d.avg_seconds) > 0 ? Number(d.avg_seconds) : null;
+  if (d.current_elapsed != null && Number.isFinite(Number(d.current_elapsed))) {
+    state.genElapsedBase = Math.max(0, Number(d.current_elapsed));
+    state.genTickBase = performance.now();
+  } else {
+    state.genElapsedBase = null;
+  }
+  updateGenProgress();
+}
+
+/** 生成进度线：按本次平均生成时间预测当前这张的完成进度 */
+function updateGenProgress() {
+  const bar = $("gen-progress");
+  const fill = $("gen-progress-fill");
+  const label = $("gen-progress-label");
+  if (!bar || !fill) return;
+
+  const active = state.genElapsedBase != null;
+  bar.classList.toggle("hidden", !active);
+  if (!active) {
+    bar.classList.remove("indeterminate", "overtime");
+    fill.style.width = "0%";
+    if (label) label.textContent = "";
+    return;
+  }
+
+  const elapsed = state.genElapsedBase
+    + (performance.now() - state.genTickBase) / 1000;
+  const avg = state.genAvg;
+  if (!avg || avg <= 0) {
+    // 本次还没有完成任何一张，先显示流动的等待线
+    bar.classList.add("indeterminate");
+    bar.classList.remove("overtime");
+    fill.style.width = "";
+    if (label) label.textContent = "";
+    return;
+  }
+
+  bar.classList.remove("indeterminate");
+  const ratio = Math.max(0, Math.min(1, elapsed / avg));
+  fill.style.width = (ratio * 100).toFixed(2) + "%";
+  const overtime = elapsed > avg;
+  bar.classList.toggle("overtime", overtime);
+  if (label) {
+    label.textContent = overtime
+      ? "即将完成…"
+      : `≈ ${Math.max(1, Math.ceil(avg - elapsed))}s`;
+  }
+}
+
 function updateDock(d) {
   const phase = d.phase || "idle";
   $("dock-phase-text").textContent = PHASE_LABEL[phase] || "空闲";
   const total = Number(d.total) || 0;
+  const hist = total ? null : idleHistory(d);
   let text = "准备就绪";
   if (total) {
     if (phase === "idle") text = d.last_summary || (d.completed ? "全部完成" : "准备就绪");
@@ -792,9 +1051,15 @@ function updateDock(d) {
     else if (phase === "paused") text = `已暂停 · ${Math.min(d.index + 1, total)}/${total}`;
     else if (phase === "stopping") text = "正在停止…";
     else text = `${Math.min(d.index + 1, total)}/${total} · ${d.current_file || ""}`;
+  } else if (hist) {
+    text = hist.completed
+      ? `上次完成 · ${hist.total} 张`
+      : `上次进度 ${hist.done}/${hist.total}`;
   }
   $("dock-stats").textContent = text;
-  const pct = total ? Math.min(100, Math.max(0, Number(d.progress) || 0)) : 0;
+  const pct = total
+    ? Math.min(100, Math.max(0, Number(d.progress) || 0))
+    : (hist && hist.total ? Math.min(100, hist.done / hist.total * 100) : 0);
   $("dock-fill").style.width = pct + "%";
 
   const btn = $("dock-action");
@@ -807,11 +1072,12 @@ function updateDock(d) {
 
 function syncControls(d) {
   const locked = d.running;
-  for (const id of ["in-folder", "out-folder", "mode", "workflow",
-    "start-index", "chk-shuffle"]) {
+  for (const id of ["in-folder", "out-folder", "comfy-input-folder",
+    "control-pool-folder", "mode", "workflow", "start-index", "chk-shuffle",
+    "chk-control-pool"]) {
     $(id).disabled = locked;
   }
-  document.querySelectorAll('[data-browse="input"],[data-browse="output"]').forEach((b) => {
+  document.querySelectorAll('[data-browse="input"],[data-browse="output"],[data-browse="comfy-input"],[data-browse="control-pool"]').forEach((b) => {
     b.disabled = locked;
   });
   $("btn-reload").disabled = locked;
@@ -823,12 +1089,19 @@ function syncControls(d) {
 }
 
 function setNet(ok) {
+  const was = state.connected;
   if (state.connected === ok && $("net-banner").classList.contains("hidden") === ok) return;
   state.connected = ok;
   $("server-dot").className = "dot " + (ok ? "online" : "offline");
   $("server-pill").className = "server-pill " + (ok ? "" : "offline");
   $("server-text").textContent = ok ? "已连接" : "连接中断";
   $("net-banner").classList.toggle("hidden", ok);
+  if (ok && !was) {
+    // 服务恢复后刷新当前预览并重试失败图片，避免停留在失败占位直到手动刷新
+    refreshPairState(true);
+    retryFailedImages(["semi-img-in", "semi-img-out",
+                       "semi-next-img", "lightbox-img"]);
+  }
 }
 
 async function pollComfy() {
@@ -893,7 +1166,8 @@ async function pollPairs() {
 }
 
 async function refreshPairState(force = false) {
-  if (!state.viewer.job) {
+  // 本机未选择目录时无需轮询；远程模式由服务端定位当前输出目录
+  if (!state.viewer.job && state.localClient) {
     updateStageInfo(null);
     if (!state.viewing) renderEmpty("选择输出文件夹后，这里会自动显示对比图");
     updateNavButtons([], -1);
@@ -908,6 +1182,11 @@ async function refreshPairState(force = false) {
       + `&job=${encodeURIComponent(state.viewer.job)}`
       + (viewName ? `&view=${encodeURIComponent(viewName)}` : ""), 12000);
     if (jobNow !== state.viewer.job) return; // 期间切换了任务文件夹
+    // 远程模式服务端只返回当前输出目录的最新一张，这里同步目录用于拼图片 URL
+    if (!state.localClient) {
+      state.viewer.job = d.job || "";
+      state.viewer.root = d.root || state.viewer.job;
+    }
     state.pairState = d;
     updateStageInfo(d);
     if (state.follow) {
@@ -938,6 +1217,58 @@ async function refreshPairState(force = false) {
   }
 }
 
+/* ---------------- 预览卡住自动恢复 ---------------- */
+
+function previewStalled() {
+  const now = performance.now();
+  return ["img-input", "img-output"].some((id) => {
+    const img = $(id);
+    if (!img) return false;
+    if (img.dataset.loadFailed === "1") return true;
+    const first = Number(img._loadFirstAt || 0);
+    // 目标图一直没加载成功（哪怕旧的图还在、naturalWidth 不为 0），
+    // 超过 20 秒也视为卡住，避免浏览器挂起却不触发 error
+    return !!(img._wantedSrc && img._loadedSrc !== img._wantedSrc
+      && first && now - first > 20000);
+  });
+}
+
+let previewRecoveryTimer = null;
+let previewRecoveryAt = 0;
+let previewRecoveryBusy = false;
+
+/** 自动执行与「刷新对比组」按钮相同的刷新；10 秒内最多触发一次 */
+async function runPreviewRecovery() {
+  if (previewRecoveryBusy) return;
+  previewRecoveryBusy = true;
+  previewRecoveryAt = Date.now();
+  console.warn("[预览恢复] 预览图加载异常，自动执行刷新对比组");
+  try {
+    await refreshPairState(true);
+  } catch (e) {
+    /* 保持安静，下一轮看门狗会继续尝试 */
+  } finally {
+    previewRecoveryBusy = false;
+  }
+}
+
+function schedulePreviewRecovery(delay = 1200) {
+  if (previewRecoveryTimer || previewRecoveryBusy) return;
+  const wait = Math.max(delay, 10000 - (Date.now() - previewRecoveryAt));
+  previewRecoveryTimer = setTimeout(() => {
+    previewRecoveryTimer = null;
+    runPreviewRecovery();
+  }, wait);
+}
+
+/** 主预览重试失败或请求长时间挂起时，自动执行刷新对比组 */
+function recoverStalledPreview() {
+  if (document.hidden) return;
+  if (!state.viewer.job && state.localClient) return;
+  if (!previewStalled()) return;
+  schedulePreviewRecovery(0);
+}
+
 /** 判断一对记录是否有可见变化（target 从无到有，或图片被重新生成） */
 function pairStateKey(p) {
   return [
@@ -963,29 +1294,37 @@ function cachePairRecord(pair) {
 
 function updateStageInfo(d) {
   const job = state.viewer.job;
-  let text = "未选择对比图目录";
+  const local = state.localClient;
+  let text = local ? "未选择对比图目录" : "远程访问 · 等待处理输出…";
   let count = 0;
   if (job && d) {
     if (!d.exists) {
-      text = "任务文件夹不存在或已被删除";
+      text = local ? "任务文件夹不存在或已被删除" : "远程访问 · 尚未找到输出目录";
     } else if (!d.count) {
-      text = "共 0 组对比图 · 等待处理输出…";
+      text = local ? "共 0 组对比图 · 等待处理输出…" : "远程访问 · 等待处理输出…";
     } else {
       count = d.count;
-      text = `共 ${d.count} 组 · 最新 ${d.latest ? d.latest.name : "—"}`
-        + ` · 更新于 ${d.latest ? fmtTime(d.latest.max_mtime) : "—"}`;
+      if (local) {
+        text = `共 ${d.count} 组 · 最新 ${d.latest ? d.latest.name : "—"}`
+          + ` · 更新于 ${d.latest ? fmtTime(d.latest.max_mtime) : "—"}`;
+      } else {
+        text = `实时预览 · ${d.latest ? d.latest.name : "—"}`
+          + ` · 更新于 ${d.latest ? fmtTime(d.latest.max_mtime) : "—"}`;
+      }
     }
   } else if (job) {
-    text = "正在读取对比图…";
+    text = local ? "正在读取对比图…" : "远程访问 · 正在读取实时预览…";
   }
   $("stage-info").textContent = text;
   $("stage-info").title = text;
   $("pair-badge").textContent = String(count);
 
   const now = new Date();
-  $("status-bar").textContent = job
-    ? `${text} · 扫描 ${fmtClock(now)} · ↑↓ 切换 · Tab 沉浸`
-    : "先在左侧选择输出文件夹，或指定一个包含 control/ 与 target/ 的目录";
+  $("status-bar").textContent = !local
+    ? "远程省流模式：仅保留控制台与实时预览，历史记录和对比组浏览已关闭"
+    : (job
+      ? `${text} · 扫描 ${fmtClock(now)} · ↑↓ 切换 · Tab 沉浸/全屏 · 双击图片全屏`
+      : "先在左侧选择输出文件夹，或指定一个包含 control/ 与 target/ 的目录");
 }
 
 function renderPair(pair, { flash = true } = {}) {
@@ -1006,20 +1345,38 @@ function renderSide(id, side, pair) {
   if (has) {
     ph.classList.add("hidden");
     img.classList.remove("hidden");
-    img.onerror = () => {
-      img.classList.add("hidden");
-      ph.textContent = "图片加载失败";
-      ph.classList.remove("hidden");
-    };
-    img.onload = () => {
-      img.classList.remove("hidden");
-      ph.classList.add("hidden");
-    };
     // 还没生成的图没有 control 副本，左侧直接用输入文件夹里的原图
-    img.src = (side === "control" && pair.control_from_input)
+    const url = (side === "control" && pair.control_from_input)
       ? inputImgURL(pair.control_name, pair.control_mtime)
       : imgURL(state.viewer.job, side, pair[side + "_name"], pair[side + "_mtime"]);
+    // 自动刷新重绘同一对图时，已经成功加载且地址没变的一侧保持原样，
+    // 不再重新请求，避免图片闪一下或者被重试请求"顶掉"
+    if (img._loadedBase === url && img.naturalWidth > 0) {
+      ph.classList.add("hidden");
+      img.classList.remove("hidden");
+      return;
+    }
+    loadImage(img, url, {
+      onLoad: () => {
+        img.classList.remove("hidden");
+        ph.classList.add("hidden");
+      },
+      onRetry: (n, max) => {
+        img.classList.add("hidden");
+        ph.textContent = `图片加载失败，正在自动重试…（${n}/${max}）`;
+        ph.classList.remove("hidden");
+        // 同时自动执行「刷新对比组」，不必等到重试全部用完
+        schedulePreviewRecovery();
+      },
+      onFail: () => {
+        img.classList.add("hidden");
+        ph.textContent = "图片加载失败，正在自动恢复…";
+        ph.classList.remove("hidden");
+        schedulePreviewRecovery();
+      },
+    });
   } else {
+    cancelImageLoad(img);
     img.classList.add("hidden");
     img.removeAttribute("src");
     ph.textContent = side === "control" ? "原图缺失"
@@ -1033,6 +1390,7 @@ function renderEmpty(msg) {
   state.viewing = null;
   for (const id of ["input", "output"]) {
     const img = $("img-" + id);
+    cancelImageLoad(img);
     img.classList.add("hidden");
     img.removeAttribute("src");
     const ph = $("ph-" + id);
@@ -1053,6 +1411,7 @@ function flashCompare() {
 }
 
 async function ensurePairs(force = false) {
+  if (!state.localClient) return []; // 远程省流模式不拉取整个对比组列表
   if (!state.viewer.job) return [];
   const now = Date.now();
   if (!force && state.pairs && state.pairsJob === state.viewer.job && now - state.pairsAt < 2500) {
@@ -1074,6 +1433,7 @@ async function ensurePairs(force = false) {
 
 /** 与原查看器一样：未手动指定目录时，定期跟随输出文件夹 */
 async function autoFollowOutput() {
+  if (!state.localClient) return; // 远程模式由 /api/state 自动定位输出目录
   if (state.viewer.manual || state.phase !== "idle") return;
   try {
     const d = await getJSON("/api/autodetect", 6000);
@@ -1103,6 +1463,7 @@ function updateNavFromCache() {
 }
 
 async function navigate(offset) {
+  if (!state.localClient) return; // 远程模式不支持逐对浏览
   if (!state.viewer.job) return toast("请先选择对比图目录", "err");
   // 优先用短缓存，键盘连续切换时不必每次都重新扫描整个目录
   const pairs = await ensurePairs(false);
@@ -1161,6 +1522,7 @@ function setDrawerInert(inert) {
 }
 
 async function openDrawer() {
+  if (!state.localClient) return; // 远程模式不提供对比组列表
   closeSidebar({ keepScrim: true });
   state.drawerOpen = true;
   $("drawer").classList.add("open");
@@ -1270,6 +1632,7 @@ function updateBrowseUI() {
 }
 
 async function persistViewer() {
+  if (!state.localClient) return; // 远程模式不写入共享的对比浏览设置
   try {
     await postJSON("/api/save", {
       root: state.viewer.root,
@@ -1281,6 +1644,7 @@ async function persistViewer() {
 }
 
 async function loadJobs(prefer, { quiet = false } = {}) {
+  if (!state.localClient) return; // 远程模式不扫描历史任务目录
   const root = state.viewer.root;
   let jobs = [];
   if (root) {
@@ -1387,14 +1751,18 @@ function openDirModal(target) {
   const titles = {
     input: "选择输入文件夹",
     output: "选择输出文件夹",
+    "comfy-input": "选择 ComfyUI input 文件夹",
+    "control-pool": "选择统一原图库",
     browse: "选择对比图根目录",
     "browse-extra": "选择要临时加入的对比目录",
   };
   $("dir-modal-title").textContent = titles[target] || "选择文件夹";
   const current = target === "input" ? $("in-folder").value.trim()
     : target === "output" ? $("out-folder").value.trim()
-      : target === "browse-extra" ? (state.viewer.job || state.viewer.root)
-        : state.viewer.root;
+      : target === "comfy-input" ? $("comfy-input-folder").value.trim()
+        : target === "control-pool" ? $("control-pool-folder").value.trim()
+          : target === "browse-extra" ? (state.viewer.job || state.viewer.root)
+            : state.viewer.root;
   state.modalPath = current || "";
   $("dir-path").value = state.modalPath;
   $("dir-modal").classList.remove("hidden");
@@ -1524,6 +1892,12 @@ function chooseDir() {
   } else if (target === "output") {
     $("out-folder").value = path;
     onOutputCommitted();
+  } else if (target === "comfy-input") {
+    $("comfy-input-folder").value = path;
+    saveSoon();
+  } else if (target === "control-pool") {
+    $("control-pool-folder").value = path;
+    saveSoon();
   } else if (target === "browse") {
     setViewerRoot(path, path, true);
     persistViewer();
@@ -1647,23 +2021,35 @@ function openSemi(d) {
   const empty = $("semi-result-empty");
   const figIn = $("semi-fig-in");
   const figOut = $("semi-fig-out");
-  $("semi-img-in").onerror = () => figIn.classList.add("hidden");
-  $("semi-img-out").onerror = () => figOut.classList.add("hidden");
+  const imgIn = $("semi-img-in");
+  const imgOut = $("semi-img-out");
   if (result && result.ok && result.output_name) {
     figIn.classList.remove("hidden");
     figOut.classList.remove("hidden");
     empty.classList.add("hidden");
     if (result.control_name) {
-      $("semi-img-in").src = imgURL(outputFolder, "control", result.control_name, result.control_mtime);
       $("semi-cap-in").textContent = `原图 · ${result.control_name}`;
       figIn.classList.remove("hidden");
+      loadImage(imgIn, imgURL(outputFolder, "control", result.control_name, result.control_mtime), {
+        onLoad: () => figIn.classList.remove("hidden"),
+        onFail: () => figIn.classList.add("hidden"),
+      });
     } else {
+      cancelImageLoad(imgIn);
+      imgIn.removeAttribute("src");
       figIn.classList.add("hidden");
     }
-    $("semi-img-out").src = imgURL(outputFolder, "target", result.output_name, result.output_mtime);
     $("semi-cap-out").textContent = `生成图 · ${result.output_name}`;
     figOut.classList.remove("hidden");
+    loadImage(imgOut, imgURL(outputFolder, "target", result.output_name, result.output_mtime), {
+      onLoad: () => figOut.classList.remove("hidden"),
+      onFail: () => figOut.classList.add("hidden"),
+    });
   } else {
+    cancelImageLoad(imgIn);
+    cancelImageLoad(imgOut);
+    imgIn.removeAttribute("src");
+    imgOut.removeAttribute("src");
     figIn.classList.add("hidden");
     figOut.classList.add("hidden");
     empty.classList.remove("hidden");
@@ -1675,19 +2061,32 @@ function openSemi(d) {
   const nextFile = semi.next_file || "";
   const nextImg = $("semi-next-img");
   if (nextFile) {
-    nextImg.onerror = () => {
-      nextImg.classList.add("hidden");
-      $("semi-next-empty").textContent = "预览加载失败";
-      $("semi-next-empty").classList.remove("hidden");
-    };
-    nextImg.src = inputImgURL(nextFile, semi.next_mtime);
-    nextImg.classList.remove("hidden");
-    $("semi-next-empty").classList.add("hidden");
     $("semi-next-name").textContent = nextFile;
     $("semi-next-after").textContent = semi.after_file
       ? `之后：${semi.after_file}`
       : "这是最后一张";
+    nextImg.classList.remove("hidden");
+    $("semi-next-empty").classList.add("hidden");
+    loadImage(nextImg, inputImgURL(nextFile, semi.next_mtime), {
+      onLoad: () => {
+        nextImg.classList.remove("hidden");
+        $("semi-next-empty").classList.add("hidden");
+      },
+      onRetry: (n, max) => {
+        nextImg.classList.add("hidden");
+        const emptyBox = $("semi-next-empty");
+        emptyBox.textContent = `预览加载失败，正在自动重试…（${n}/${max}）`;
+        emptyBox.classList.remove("hidden");
+      },
+      onFail: () => {
+        nextImg.classList.add("hidden");
+        const emptyBox = $("semi-next-empty");
+        emptyBox.textContent = "预览加载失败，请稍后重试";
+        emptyBox.classList.remove("hidden");
+      },
+    });
   } else {
+    cancelImageLoad(nextImg);
     nextImg.removeAttribute("src");
     nextImg.classList.add("hidden");
     $("semi-next-empty").textContent = "没有更多图片";
@@ -1803,6 +2202,38 @@ function toggleImmersive(force) {
   state.immersive = next;
   document.body.classList.toggle("immersive", next);
   $("btn-immersive-exit").classList.toggle("hidden", !next);
+  // Tab 与浏览器全屏联动：进入沉浸即进入全屏，退出沉浸即退出全屏
+  if (next) enterBrowserFullscreen();
+  else exitBrowserFullscreen();
+}
+
+/* ---------------- 浏览器全屏 ---------------- */
+
+function isBrowserFullscreen() {
+  return !!(document.fullscreenElement || document.webkitFullscreenElement);
+}
+
+function exitBrowserFullscreen() {
+  if (!isBrowserFullscreen()) return;
+  try {
+    const p = document.exitFullscreen
+      ? document.exitFullscreen()
+      : document.webkitExitFullscreen && document.webkitExitFullscreen();
+    if (p && p.catch) p.catch(() => { /* 忽略退出失败 */ });
+  } catch (e) { /* 忽略 */ }
+}
+
+function enterBrowserFullscreen() {
+  if (isBrowserFullscreen()) return;
+  const el = document.documentElement;
+  try {
+    const p = el.requestFullscreen
+      ? el.requestFullscreen({ navigationUI: "hide" })
+      : el.webkitRequestFullscreen && el.webkitRequestFullscreen();
+    if (p && p.catch) p.catch(() => toast("浏览器不允许进入全屏", "warn"));
+  } catch (e) {
+    toast("当前浏览器不支持全屏", "warn");
+  }
 }
 
 /* ---------------- 左侧参数分组（抽屉） ---------------- */
@@ -1875,6 +2306,8 @@ function showPrivacyCover() {
   if (!privacyArmed) return;
   privacyArmed = false;
   if (privacyCovered) return;
+  // 全屏预览同样属于隐私画面，回到页面时先收起
+  closeLightbox();
   privacyCovered = true;
   // 通过点击窗口本身唤回焦点时，这一次点击可能正好落在遮罩上，
   // 短暂忽略，避免刚回来就被这一下点击立刻揭开
@@ -1905,141 +2338,224 @@ function initPrivacyCover() {
   if (document.visibilityState === "hidden") privacyArmed = true;
 }
 
+/* ---------------- 图片全屏预览 ---------------- */
+
+function openLightbox(img) {
+  if (!img || state.lightboxOpen) return;
+  const src = img.currentSrc || img.getAttribute("src");
+  if (!src) return;
+  const box = $("lightbox");
+  if (!box) return;
+  state.lightboxOpen = true;
+  state.lightboxPrevFocus = document.activeElement;
+  const view = $("lightbox-img");
+  view.alt = img.alt || "全屏预览";
+  box.classList.remove("hidden");
+  loadImage(view, src, {
+    onFail: () => {
+      closeLightbox();
+      toast("全屏预览加载失败，请稍后重试", "err");
+    },
+  });
+  resetImageZoom(view);
+  const closeBtn = $("btn-lightbox-close");
+  if (closeBtn) {
+    try { closeBtn.focus({ preventScroll: true }); }
+    catch (e) { closeBtn.focus(); }
+  }
+}
+
+function closeLightbox() {
+  if (!state.lightboxOpen) return;
+  state.lightboxOpen = false;
+  $("lightbox").classList.add("hidden");
+  // 清掉图片源与待定重试，避免关闭后仍占用解码资源
+  const view = $("lightbox-img");
+  cancelImageLoad(view);
+  view.removeAttribute("src");
+  const prev = state.lightboxPrevFocus;
+  state.lightboxPrevFocus = null;
+  if (prev && typeof prev.focus === "function" && document.contains(prev)) {
+    try { prev.focus({ preventScroll: true }); }
+    catch (e) { /* ignore */ }
+  }
+}
+
+function initLightbox() {
+  // 全屏预览内保留滚轮缩放与放大后的拖动平移
+  setupImageZoom($("lightbox-img"));
+
+  // 主对比图、半自动确认图与下一张预览都支持双击全屏
+  for (const id of ["img-input", "img-output",
+                    "semi-img-in", "semi-img-out", "semi-next-img"]) {
+    const img = $(id);
+    if (!img) continue;
+    img.addEventListener("dblclick", (e) => {
+      if (!img.getAttribute("src")) return;
+      e.preventDefault();
+      openLightbox(img);
+    });
+  }
+
+  const box = $("lightbox");
+  if (!box) return;
+  // 全屏中再次双击（图片或背景）还原；单击背景也还原，便于触屏操作
+  box.addEventListener("dblclick", (e) => {
+    e.preventDefault();
+    closeLightbox();
+  });
+  box.addEventListener("click", (e) => {
+    if (e.target === box) closeLightbox();
+  });
+  $("btn-lightbox-close").addEventListener("click", closeLightbox);
+}
+
 /* ---------------- 图片滚轮缩放 ---------------- */
 
 const imageZoomResets = [];
+const imageZoomResetters = new WeakMap();
 const MAX_ZOOM = 6;
 
 function resetImageZooms() {
   for (const reset of imageZoomResets) reset();
 }
 
+function resetImageZoom(img) {
+  const reset = imageZoomResetters.get(img);
+  if (reset) reset();
+}
+
 function initImageZoom() {
-  for (const id of ["img-input", "img-output"]) {
-    const img = $(id);
-    const wrap = img.parentElement;
-    const badge = wrap.querySelector(".zoom-badge");
-    let scale = 1;
-    let tx = 0;
-    let ty = 0;
-    let dragging = false;
-    let dragPointer = null;
-    let dragStartX = 0;
-    let dragStartY = 0;
-    let dragStartTx = 0;
-    let dragStartTy = 0;
+  for (const id of ["img-input", "img-output"]) setupImageZoom($(id));
+}
 
-    const apply = () => {
-      if (scale <= 1.0001) {
-        scale = 1;
-        tx = 0;
-        ty = 0;
-        img.style.transform = "";
-        img.style.transformOrigin = "";
-        img.classList.remove("zoomed", "dragging");
-        if (badge) {
-          badge.classList.add("hidden");
-          badge.textContent = "100%";
-        }
-        return;
-      }
-      // 限制平移范围：放大后的图片始终盖满面板，不会被拖出留白
-      const cs = getComputedStyle(wrap);
-      const padX = (parseFloat(cs.paddingLeft) || 0)
-        + (parseFloat(cs.paddingRight) || 0);
-      const padY = (parseFloat(cs.paddingTop) || 0)
-        + (parseFloat(cs.paddingBottom) || 0);
-      const boxW = wrap.clientWidth - padX;
-      const boxH = wrap.clientHeight - padY;
-      tx = Math.min(0, Math.max(boxW * (1 - scale), tx));
-      ty = Math.min(0, Math.max(boxH * (1 - scale), ty));
-      // 以图片左上角为变换原点，用 translate 补偿，实现"以光标为中心"缩放
-      img.style.transformOrigin = "0 0";
-      img.style.transform =
-        `translate(${tx.toFixed(2)}px, ${ty.toFixed(2)}px) scale(${scale.toFixed(4)})`;
-      img.classList.add("zoomed");
-      if (badge) {
-        badge.classList.remove("hidden");
-        badge.textContent = Math.round(scale * 100) + "%";
-      }
-    };
+// 为任意图片容器启用滚轮缩放 + 拖动平移（主对比图与全屏预览共用）
+function setupImageZoom(img) {
+  if (!img) return;
+  const wrap = img.parentElement;
+  if (!wrap) return;
+  const badge = wrap.querySelector(".zoom-badge");
+  let scale = 1;
+  let tx = 0;
+  let ty = 0;
+  let dragging = false;
+  let dragPointer = null;
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let dragStartTx = 0;
+  let dragStartTy = 0;
 
-    const reset = () => {
+  const apply = () => {
+    if (scale <= 1.0001) {
       scale = 1;
       tx = 0;
       ty = 0;
-      dragging = false;
-      dragPointer = null;
-      apply();
-    };
-    imageZoomResets.push(reset);
-
-    wrap.addEventListener("wheel", (e) => {
-      if (!img.src || !img.naturalWidth || e.ctrlKey) return;
-      if (!e.deltaY) return;
-      e.preventDefault();
-
-      const rect = wrap.getBoundingClientRect();
-      const cs = getComputedStyle(wrap);
-      const padL = parseFloat(cs.paddingLeft) || 0;
-      const padT = parseFloat(cs.paddingTop) || 0;
-      const cx = e.clientX - rect.left - padL;
-      const cy = e.clientY - rect.top - padT;
-
-      let dy = e.deltaY;
-      if (e.deltaMode === 1) dy *= 16;        // 行模式（Firefox）
-      else if (e.deltaMode === 2) dy *= 100;  // 页模式
-      const next = Math.min(
-        MAX_ZOOM, Math.max(1, scale * Math.exp(-dy * 0.0015)));
-      if (Math.abs(next - scale) < 0.0001) return;
-
-      // 光标下的图片位置在缩放前后保持不动：
-      // 渲染位置 = translate + scale * 原坐标，反推出新的 translate
-      const k = next / scale;
-      tx = cx * (1 - k) + tx * k;
-      ty = cy * (1 - k) + ty * k;
-      scale = next;
-      apply();
-    }, { passive: false });
-
-    // 放大后按住鼠标拖动平移
-    img.addEventListener("pointerdown", (e) => {
-      if (scale <= 1 || e.button !== 0) return;
-      dragging = true;
-      dragPointer = e.pointerId;
-      dragStartX = e.clientX;
-      dragStartY = e.clientY;
-      dragStartTx = tx;
-      dragStartTy = ty;
-      img.classList.add("dragging");
-      try { img.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
-      e.preventDefault();
-    });
-
-    img.addEventListener("pointermove", (e) => {
-      if (!dragging || e.pointerId !== dragPointer) return;
-      tx = dragStartTx + (e.clientX - dragStartX);
-      ty = dragStartTy + (e.clientY - dragStartY);
-      apply();
-    });
-
-    const endDrag = (e) => {
-      if (!dragging || (e && e.pointerId !== dragPointer)) return;
-      dragging = false;
-      dragPointer = null;
-      img.classList.remove("dragging");
-    };
-    img.addEventListener("pointerup", endDrag);
-    img.addEventListener("pointercancel", endDrag);
-    img.addEventListener("lostpointercapture", endDrag);
-
-    img.addEventListener("load", reset);
-    img.addEventListener("dblclick", reset);
-    if (badge) badge.addEventListener("click", reset);
-    // 面板尺寸变化（窗口缩放 / 侧栏开合 / 沉浸模式）后像素偏移会失效，直接还原
-    if (typeof ResizeObserver === "function") {
-      new ResizeObserver(reset).observe(wrap);
+      img.style.transform = "";
+      img.style.transformOrigin = "";
+      img.classList.remove("zoomed", "dragging");
+      if (badge) {
+        badge.classList.add("hidden");
+        badge.textContent = "100%";
+      }
+      return;
     }
+    // 限制平移范围：放大后的图片始终盖满面板，不会被拖出留白
+    const cs = getComputedStyle(wrap);
+    const padX = (parseFloat(cs.paddingLeft) || 0)
+      + (parseFloat(cs.paddingRight) || 0);
+    const padY = (parseFloat(cs.paddingTop) || 0)
+      + (parseFloat(cs.paddingBottom) || 0);
+    const boxW = wrap.clientWidth - padX;
+    const boxH = wrap.clientHeight - padY;
+    tx = Math.min(0, Math.max(boxW * (1 - scale), tx));
+    ty = Math.min(0, Math.max(boxH * (1 - scale), ty));
+    // 以图片左上角为变换原点，用 translate 补偿，实现"以光标为中心"缩放
+    img.style.transformOrigin = "0 0";
+    img.style.transform =
+      `translate(${tx.toFixed(2)}px, ${ty.toFixed(2)}px) scale(${scale.toFixed(4)})`;
+    img.classList.add("zoomed");
+    if (badge) {
+      badge.classList.remove("hidden");
+      badge.textContent = Math.round(scale * 100) + "%";
+    }
+  };
+
+  const reset = () => {
+    scale = 1;
+    tx = 0;
+    ty = 0;
+    dragging = false;
+    dragPointer = null;
+    apply();
+  };
+  imageZoomResets.push(reset);
+  imageZoomResetters.set(img, reset);
+
+  wrap.addEventListener("wheel", (e) => {
+    if (!img.src || !img.naturalWidth || e.ctrlKey) return;
+    if (!e.deltaY) return;
+    e.preventDefault();
+
+    const rect = wrap.getBoundingClientRect();
+    const cs = getComputedStyle(wrap);
+    const padL = parseFloat(cs.paddingLeft) || 0;
+    const padT = parseFloat(cs.paddingTop) || 0;
+    const cx = e.clientX - rect.left - padL;
+    const cy = e.clientY - rect.top - padT;
+
+    let dy = e.deltaY;
+    if (e.deltaMode === 1) dy *= 16;        // 行模式（Firefox）
+    else if (e.deltaMode === 2) dy *= 100;  // 页模式
+    const next = Math.min(
+      MAX_ZOOM, Math.max(1, scale * Math.exp(-dy * 0.0015)));
+    if (Math.abs(next - scale) < 0.0001) return;
+
+    // 光标下的图片位置在缩放前后保持不动：
+    // 渲染位置 = translate + scale * 原坐标，反推出新的 translate
+    const k = next / scale;
+    tx = cx * (1 - k) + tx * k;
+    ty = cy * (1 - k) + ty * k;
+    scale = next;
+    apply();
+  }, { passive: false });
+
+  // 放大后按住鼠标拖动平移
+  img.addEventListener("pointerdown", (e) => {
+    if (scale <= 1 || e.button !== 0) return;
+    dragging = true;
+    dragPointer = e.pointerId;
+    dragStartX = e.clientX;
+    dragStartY = e.clientY;
+    dragStartTx = tx;
+    dragStartTy = ty;
+    img.classList.add("dragging");
+    try { img.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ }
+    e.preventDefault();
+  });
+
+  img.addEventListener("pointermove", (e) => {
+    if (!dragging || e.pointerId !== dragPointer) return;
+    tx = dragStartTx + (e.clientX - dragStartX);
+    ty = dragStartTy + (e.clientY - dragStartY);
+    apply();
+  });
+
+  const endDrag = (e) => {
+    if (!dragging || (e && e.pointerId !== dragPointer)) return;
+    dragging = false;
+    dragPointer = null;
+    img.classList.remove("dragging");
+  };
+  img.addEventListener("pointerup", endDrag);
+  img.addEventListener("pointercancel", endDrag);
+  img.addEventListener("lostpointercapture", endDrag);
+
+  img.addEventListener("load", reset);
+  // 还原缩放：点击比例徽标
+  if (badge) badge.addEventListener("click", reset);
+  // 面板尺寸变化（窗口缩放 / 侧栏开合 / 沉浸模式）后像素偏移会失效，直接还原
+  if (typeof ResizeObserver === "function") {
+    new ResizeObserver(reset).observe(wrap);
   }
 }
 
@@ -2061,6 +2577,24 @@ function bindEvents() {
   $("pair-search").addEventListener("input", () => {
     renderPairList(state.pairs || []);
   });
+  // 对比组缩略图保持懒加载：只对已出现在列表里的失败图片自动重试
+  $("pair-list").addEventListener("error", (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement)) return;
+    const tries = Number(img.dataset.retryTries || 0);
+    if (tries >= 4) return;
+    img.dataset.retryTries = String(tries + 1);
+    const delay = Math.min(1500 * Math.pow(2, tries), 12000);
+    setTimeout(() => {
+      try {
+        const u = new URL(img.getAttribute("src") || img.src, location.href);
+        u.searchParams.set("retry", img.dataset.retryTries);
+        u.searchParams.set("_", String(Date.now()));
+        img.src = u.href;
+        console.info(`[缩略图重试] 第 ${img.dataset.retryTries}/4 次`, img.src);
+      } catch (err) { /* ignore */ }
+    }, delay);
+  }, true);
   $("btn-immersive").addEventListener("click", () => toggleImmersive());
   $("btn-immersive-exit").addEventListener("click", () => toggleImmersive(false));
   $("scrim").addEventListener("click", () => {
@@ -2087,7 +2621,13 @@ function bindEvents() {
     updateBrowseUI();
   });
   $("out-folder").addEventListener("change", onOutputCommitted);
-  for (const id of ["in-folder", "out-folder"]) {
+  $("comfy-input-folder").addEventListener("input", saveSoon);
+  $("comfy-input-folder").addEventListener("change", saveSoon);
+  $("control-pool-folder").addEventListener("input", saveSoon);
+  $("control-pool-folder").addEventListener("change", saveSoon);
+  $("chk-control-pool").addEventListener("change", saveSoon);
+  for (const id of ["in-folder", "out-folder", "comfy-input-folder",
+    "control-pool-folder"]) {
     $(id).addEventListener("keydown", (e) => {
       if (e.key === "Enter") $(id).blur();
     });
@@ -2226,6 +2766,18 @@ function bindEvents() {
   document.addEventListener("keydown", (e) => {
     if (e.isComposing || e.defaultPrevented) return;
 
+    // 全屏预览打开时只响应 Esc，避免 Tab / 方向键误触其他功能
+    if (state.lightboxOpen) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeLightbox();
+      } else if (e.key === "Tab") {
+        // 焦点留在预览内，读屏与键盘用户仍可用关闭按钮
+        e.preventDefault();
+      }
+      return;
+    }
+
     if (e.key === "Escape") {
       if (state.dirOpen) { closeDirModal(); return; }
       if (state.drawerOpen) { closeDrawer(); return; }
@@ -2233,7 +2785,8 @@ function bindEvents() {
       if (state.immersive) { toggleImmersive(false); return; }
     }
 
-    // Tab 切换沉浸模式（输入框、弹窗、抽屉内保持原生 Tab 焦点导航）
+    // Tab 切换沉浸模式，并联动进入/退出浏览器全屏
+    // （输入框、弹窗、抽屉内保持原生 Tab 焦点导航）
     if (e.key === "Tab"
         && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
         && !isEditable(e.target)
@@ -2244,8 +2797,9 @@ function bindEvents() {
       return;
     }
 
-    // ↑ / ↓ 切换上一对 / 下一对
+    // ↑ / ↓ 切换上一对 / 下一对（远程省流模式不支持逐对浏览）
     if ((e.key === "ArrowUp" || e.key === "ArrowDown")
+        && state.localClient
         && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
         && !isEditable(e.target)
         && !state.dirOpen && !state.semiToken && !state.drawerOpen) {

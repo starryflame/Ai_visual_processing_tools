@@ -8,15 +8,24 @@ ComfyUI 批量动漫转写实 · 共享处理核心
 状态/预设默认路径和输入图片扫描逻辑。
 
 工作流输出约定：
-    output/control/<原名>             原图副本（保留原扩展名）
+    output/control/<原名>             原图（指向统一原图库的链接；库在 J: 上，
+                                      同盘硬链接，预览读 J:，删除任务不影响库）
     output/target/<主文件名>.<扩展名>   ComfyUI 生成的图片（原样写入字节）
+
+ComfyUI 输入约定：
+    处理时把输入图以临时硬链接（同盘）或临时副本（跨盘，ComfyUI 不允许
+    指向 input 外的符号链接）放进 ComfyUI 的 input 目录，跑完一张立即删除，
+    不再让 input 目录累积上传副本。旧版 /upload/image 仅作为兜底保留。
 """
 
 import hashlib
 import json
 import os
 import random
+import shutil
+import tempfile
 import time
+import uuid
 from pathlib import Path
 
 import requests
@@ -27,6 +36,11 @@ WORKFLOWS_DIR = os.path.join(SCRIPT_DIR, "工作流")
 STATE_FILE = os.path.join(SCRIPT_DIR, "batch_anime2real_state.json")
 PRESETS_FILE = os.path.join(SCRIPT_DIR, "prompt_presets.json")
 INPUT_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp")
+
+# 临时放进 ComfyUI input 的文件统一用这个前缀，跑完即删；
+# 启动批次时也会清掉上次崩溃残留的同前缀文件。
+STAGING_PREFIX = "a2r_"
+LINK_TMP_SUFFIX = ".__a2r_link_tmp"
 
 DEFAULT_PRESETS = [
     "transform the image to realistic photograph",
@@ -61,6 +75,266 @@ def list_input_images(folder, shuffle=False):
             name.lower(),
         ))
     return sorted(out)
+
+
+# ---------------------------------------------------------------- 链接与暂存
+
+def _same_volume(a, b) -> bool:
+    """两个路径是否在同一个卷上（硬链接的前提）。"""
+    if os.name == "nt":
+        da = os.path.splitdrive(os.path.abspath(str(a)))[0].lower()
+        db = os.path.splitdrive(os.path.abspath(str(b)))[0].lower()
+        return da == db
+    try:
+        return os.stat(str(a)).st_dev == os.stat(str(b)).st_dev
+    except OSError:
+        return False
+
+
+def _make_writable(path) -> None:
+    try:
+        # 符号链接本身不需要（也不应该）去改目标文件的属性
+        if os.path.islink(str(path)):
+            return
+        mode = os.stat(str(path)).st_mode
+        os.chmod(str(path), mode | 0o200)
+    except OSError:
+        pass
+
+
+def _unlink_quiet(path, retries: int = 5) -> bool:
+    """删除文件，失败（如 ComfyUI 短暂占用）时重试；返回是否已不存在。"""
+    for attempt in range(max(1, retries)):
+        try:
+            os.remove(str(path))
+            return True
+        except FileNotFoundError:
+            return True
+        except OSError:
+            _make_writable(path)
+            time.sleep(0.1)
+    try:
+        return not os.path.lexists(str(path))
+    except OSError:
+        return False
+
+
+def _safe_stem(name: str, maxlen: int = 80) -> str:
+    bad = '<>:"/\\|?*'
+    s = "".join("_" if (c in bad or ord(c) < 32) else c for c in name)
+    s = s.strip(" .")
+    return s[:maxlen] or "image"
+
+
+def link_or_copy(src, dst, prefer_hardlink: bool = True,
+                 allow_symlink: bool = True) -> str:
+    """把 src 变成 dst（原子替换），优先硬链接，其次符号链接，最后复制。
+
+    - 同卷才尝试硬链接：不占额外空间，删除任一路径都不影响数据。
+    - 跨卷可退化为符号链接（Windows 需要管理员权限或开发者模式）。
+    - allow_symlink=False 时跳过符号链接，直接复制。ComfyUI 的 input 目录
+      会用 realpath 做防目录穿越校验，指向外部盘的符号链接会被拒绝，
+      所以暂存到 input 时必须用硬链接或副本。
+    返回实际使用的方式："already" / "hardlink" / "symlink" / "copy"。
+    失败时抛 OSError，且 dst 原内容保持原样。
+    """
+    src = os.path.abspath(str(src))
+    dst = os.path.abspath(str(dst))
+    if not os.path.isfile(src):
+        raise OSError(f"源文件不存在: {src}")
+    try:
+        if os.path.exists(dst) and os.path.samefile(src, dst):
+            return "already"      # 已经链接好了（硬链接或指向它的符号链接）
+    except OSError:
+        pass
+
+    tmp = dst + LINK_TMP_SUFFIX
+    _unlink_quiet(tmp)
+    used = None
+    errors = []
+
+    if prefer_hardlink and _same_volume(src, dst):
+        try:
+            os.link(src, tmp)
+            used = "hardlink"
+        except OSError as e:
+            errors.append(f"hardlink: {e}")
+    if used is None and allow_symlink:
+        try:
+            os.symlink(src, tmp)
+            used = "symlink"
+        except OSError as e:
+            errors.append(f"symlink: {e}")
+    if used is None:
+        try:
+            shutil.copy2(src, tmp)
+            used = "copy"
+        except OSError as e:
+            errors.append(f"copy: {e}")
+            _unlink_quiet(tmp)
+
+    if used is None:
+        raise OSError("; ".join(errors) or "无法创建链接或副本")
+
+    try:
+        if os.path.lexists(dst):
+            _make_writable(dst)
+        os.replace(tmp, dst)
+    except OSError:
+        _unlink_quiet(tmp)
+        raise
+    return used
+
+
+def stage_input_for_comfy(src, comfy_input_dir):
+    """在 ComfyUI input 目录里为 src 建一个唯一的临时硬链接/副本。
+
+    ComfyUI 会对 input 里的路径做 realpath 目录校验，指向外部盘的符号链接
+    会被当成目录穿越拒绝，所以这里只允许硬链接（同盘）或复制（跨盘）。
+    返回 (给 LoadImage 用的文件名, 临时文件路径, 实际方式)。调用方处理完后
+    必须删除临时路径；正是靠这一步，input 目录不会像旧版上传那样越积越多。
+    """
+    if not comfy_input_dir or not os.path.isdir(comfy_input_dir):
+        raise OSError("ComfyUI input 目录不可用")
+    base = os.path.basename(str(src))
+    stem, ext = os.path.splitext(base)
+    ext = ext.lower() or ".png"
+    name = f"{STAGING_PREFIX}{uuid.uuid4().hex[:10]}__{_safe_stem(stem)}{ext}"
+    dst = os.path.join(comfy_input_dir, name)
+    method = link_or_copy(src, dst, prefer_hardlink=True, allow_symlink=False)
+    return name, dst, method
+
+
+def sha256_file(path, chunk: int = 4 * 1024 * 1024) -> str:
+    """流式计算 SHA-256，用于原图库的内容寻址。"""
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for block in iter(lambda: f.read(chunk), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+class ControlPool:
+    """内容寻址的统一原图库。
+
+    目录结构：<pool>/<sha256[:2]>/<sha256>__<原文件名>
+    - 每张原图只存一份真实数据，是否已收录 = 内存索引里有没有这个哈希；
+    - 内存索引在启动时扫描库目录重建（文件名前缀就是哈希），无需额外清单；
+    - 输出任务的 control/ 只放指向库文件的链接（同盘硬链接、跨盘符号链接），
+      因此删除任务目录不会删掉原图，预览也始终从 J: 读取。
+    """
+
+    def __init__(self, path, enabled: bool = True):
+        self.path = Path(path) if path else None
+        self.enabled = bool(enabled and self.path)
+        self.entries: dict[str, Path] = {}
+        if self.enabled:
+            self._scan()
+
+    def _scan(self) -> None:
+        if not self.path.is_dir():
+            return
+        try:
+            buckets = list(os.scandir(self.path))
+        except OSError:
+            return
+        for bucket in buckets:
+            try:
+                if not bucket.is_dir(follow_symlinks=False):
+                    continue
+                with os.scandir(bucket.path) as it:
+                    for e in it:
+                        try:
+                            if e.is_symlink() or not e.is_file(
+                                    follow_symlinks=False):
+                                continue
+                        except OSError:
+                            continue
+                        digest = e.name.split("__", 1)[0]
+                        if len(digest) != 64:
+                            continue
+                        try:
+                            int(digest, 16)
+                        except ValueError:
+                            continue
+                        self.entries.setdefault(digest, Path(e.path))
+            except OSError:
+                continue
+
+    def ensure(self, src, digest, original_name, link_source: bool = False):
+        """确保库里有 digest 对应的数据，返回库文件路径。
+
+        link_source=True 表示 src 是本工具自己创建的临时副本，可以直接
+        硬链接进库（零复制）；否则复制一份，避免和用户源文件共享 inode。
+        """
+        if not self.enabled:
+            return None
+        existing = self.entries.get(digest)
+        if existing is not None:
+            try:
+                if os.path.isfile(existing) and \
+                        os.path.getsize(existing) == os.path.getsize(src):
+                    return existing
+            except OSError:
+                pass
+            self.entries.pop(digest, None)
+
+        src = os.path.abspath(str(src))
+        self.path.mkdir(parents=True, exist_ok=True)
+        bucket = self.path / digest[:2]
+        bucket.mkdir(parents=True, exist_ok=True)
+        dest = bucket / f"{digest}__{_safe_stem(original_name)}"
+        tmp = bucket / (dest.name + LINK_TMP_SUFFIX)
+
+        _unlink_quiet(tmp)
+        try:
+            src_size = os.path.getsize(src)
+            if link_source and _same_volume(src, dest):
+                os.link(src, tmp)
+            else:
+                shutil.copy2(src, tmp)
+                if sha256_file(tmp) != digest:
+                    raise OSError("写入原图库后哈希不一致")
+            if os.path.getsize(tmp) != src_size:
+                raise OSError("写入原图库后大小不一致")
+            if os.path.lexists(dest):
+                _make_writable(dest)
+            os.replace(tmp, dest)
+        except OSError:
+            _unlink_quiet(tmp)
+            raise
+        self.entries[digest] = dest
+        return dest
+
+    def link_into(self, pool_file, dst) -> str:
+        """把库文件链接为任务里的 control 图（硬链接优先，跨盘退化符号链接）。"""
+        return link_or_copy(pool_file, dst, prefer_hardlink=True,
+                            allow_symlink=True)
+
+
+def cleanup_staged_inputs(comfy_input_dir) -> int:
+    """清掉 input 目录里本工具残留的 a2r_* 临时文件，返回删除数量。
+
+    只动带本工具前缀的文件，不会碰用户自己放进 input 的图片或子文件夹。
+    """
+    if not comfy_input_dir or not os.path.isdir(comfy_input_dir):
+        return 0
+    try:
+        names = os.listdir(comfy_input_dir)
+    except OSError:
+        return 0
+    count = 0
+    for name in names:
+        if not name.startswith(STAGING_PREFIX):
+            continue
+        p = os.path.join(comfy_input_dir, name)
+        try:
+            if os.path.isfile(p) or os.path.islink(p):
+                os.remove(p)
+                count += 1
+        except OSError:
+            continue
+    return count
 
 
 class ComfyUIBatchProcessor:
@@ -168,6 +442,51 @@ class ComfyUIBatchProcessor:
         return response.content
 
     @staticmethod
+    def _atomic_write_bytes(path, data):
+        """先写临时 .part 文件再原子替换。
+
+        查看器会定时扫描 target/ 并立即请求新文件；如果直接写入正式
+        文件名，浏览器可能读到写了一半的图片并触发一次失败重试。
+        原子替换后，扫描到文件时内容已经是完整的。
+        Windows 上目标文件可能正被查看器短暂读取，替换失败时重试。
+        """
+        directory = os.path.dirname(path) or "."
+        fd, tmp = tempfile.mkstemp(
+            prefix=".a2r-", suffix=".part", dir=directory)
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(data)
+            last_error = None
+            for _ in range(20):
+                try:
+                    os.replace(tmp, path)
+                    return
+                except PermissionError as e:
+                    last_error = e
+                    time.sleep(0.15)
+            raise last_error
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    @staticmethod
+    def _copy_file_atomic(src, dst):
+        """先复制到临时文件再原子替换；保留源文件的修改时间。"""
+        tmp = str(dst) + LINK_TMP_SUFFIX
+        _unlink_quiet(tmp)
+        try:
+            shutil.copy2(str(src), tmp)
+            if os.path.lexists(dst):
+                _make_writable(dst)
+            os.replace(tmp, dst)
+        except OSError:
+            _unlink_quiet(tmp)
+            raise
+
+    @staticmethod
     def _remove_stale_outputs(folder, stem, keep_name):
         """删除同一张图之前生成的、扩展名不对的旧输出。
 
@@ -218,17 +537,75 @@ class ComfyUIBatchProcessor:
                       lora_name=None,
                       checkpoint_name=None, resize_longest_edge=2048,
                       resolution_value=1536,
-                      steps_value=9, stop_check=None):
-        """处理单张图片。stop_check 是可选的 callable，返回 True 时应中止处理。"""
-        cfg = self.config
+                      steps_value=9, stop_check=None,
+                      comfy_input_folder=None, control_pool=None):
+        """处理单张图片。stop_check 是可选的 callable，返回 True 时应中止处理。
 
-        # 上传图片到 ComfyUI input 目录，获取文件名
+        输入图放进 ComfyUI input 时：同盘用硬链接，跨盘用临时副本（ComfyUI
+        拒绝指向 input 外的符号链接）。处理结束后（无论成功失败）立刻删除
+        临时文件，input 目录不再像旧版上传那样累积副本。comfy_input_folder
+        为空或不可用时退回旧版 /upload/image 上传。
+
+        control_pool 启用时：原图按 SHA-256 收进统一库，output/control 里
+        只放指向库文件的链接；库在 J: 上，预览快，删除任务目录也不影响原图。
+        """
+        staged_path = None
+        staged_method = None
+        image_filename = None
         try:
-            image_filename = self.upload_image(input_image_path)
-        except requests.exceptions.RequestException:
-            return False, "ComfyUI 连接失败（上传图片时无法连接到服务器）"
-        except Exception:
-            return False, "上传图片失败"
+            if comfy_input_folder:
+                try:
+                    image_filename, staged_path, staged_method = \
+                        stage_input_for_comfy(
+                            input_image_path, comfy_input_folder)
+                except OSError:
+                    image_filename = None
+            if not image_filename:
+                # 兜底：旧版 HTTP 上传（此路径无法自动清理 input 副本）
+                try:
+                    image_filename = self.upload_image(input_image_path)
+                except requests.exceptions.RequestException:
+                    return False, "ComfyUI 连接失败（上传图片时无法连接到服务器）"
+                except Exception:
+                    return False, "上传图片失败"
+
+            # 原图内容哈希（优先用 J: 上的暂存副本，避开 I: 机械盘）
+            control_digest = None
+            if control_pool is not None and getattr(control_pool, "enabled", False):
+                hash_src = staged_path or input_image_path
+                try:
+                    control_digest = sha256_file(hash_src)
+                except OSError:
+                    control_digest = None
+
+            return self._process_image_inner(
+                workflow, input_image_path, output_folder, original_folder,
+                output_image_folder, prompt, image_filename,
+                lora_name=lora_name, checkpoint_name=checkpoint_name,
+                resize_longest_edge=resize_longest_edge,
+                resolution_value=resolution_value, steps_value=steps_value,
+                stop_check=stop_check,
+                control_pool=control_pool,
+                control_digest=control_digest,
+                control_src=staged_path or input_image_path,
+                # 只有“跨盘复制出来的临时文件”可以零复制硬链接进库；
+                # 同盘暂存是输入文件的硬链接，直接入库会让库和源文件共享 inode。
+                control_src_owned=(staged_method == "copy"))
+        finally:
+            if staged_path:
+                _unlink_quiet(staged_path)
+
+    def _process_image_inner(self, workflow, input_image_path, output_folder,
+                             original_folder, output_image_folder, prompt,
+                             image_filename,
+                             lora_name=None,
+                             checkpoint_name=None, resize_longest_edge=2048,
+                             resolution_value=1536,
+                             steps_value=9, stop_check=None,
+                             control_pool=None, control_digest=None,
+                             control_src=None, control_src_owned=False):
+        """已确定 ComfyUI 端文件名后的实际处理流程。"""
+        cfg = self.config
 
         # 修改 LoadImage 节点的输入图片
         workflow[cfg["load_image_node"]]["inputs"]["image"] = image_filename
@@ -346,16 +723,31 @@ class ComfyUIBatchProcessor:
                                 Path(input_image_path).stem,
                                 output_name,
                             )
-                            with open(output_path, 'wb') as f:
-                                f.write(img_data)
-                            # 复制原图到原图文件夹 - 保持相同文件名和格式
+                            self._atomic_write_bytes(output_path, img_data)
+                            # 原图入统一库，control 里只放指向库文件的链接。
+                            # 库在 J: 上 → 同盘硬链接，预览读 J: 很快；
+                            # 库未启用或写入失败时退回复制，保证流程不中断。
                             original_path = os.path.join(
                                 original_folder,
                                 Path(input_image_path).name,
                             )
-                            with open(input_image_path, 'rb') as src:
-                                with open(original_path, 'wb') as dst:
-                                    dst.write(src.read())
+                            if (control_pool is not None
+                                    and getattr(control_pool, "enabled", False)
+                                    and control_digest):
+                                try:
+                                    pool_file = control_pool.ensure(
+                                        control_src or input_image_path,
+                                        control_digest,
+                                        Path(input_image_path).name,
+                                        link_source=bool(control_src_owned))
+                                    control_pool.link_into(
+                                        pool_file, original_path)
+                                except OSError:
+                                    self._copy_file_atomic(
+                                        input_image_path, original_path)
+                            else:
+                                self._copy_file_atomic(
+                                    input_image_path, original_path)
                             return True, output_path
             time.sleep(1)
 
