@@ -23,6 +23,7 @@ const state = {
   viewing: null,
   lastPairKey: "",
   follow: true,
+  autoResumeBusy: false,
   phase: "idle",
   prevPhase: "idle",
   lastStatus: null,
@@ -634,6 +635,46 @@ function updateFolderHints() {
   $("start-index").max = count > 0 ? String(count - 1) : "";
 }
 
+/** 扫描输出文件夹，自动填入第一个尚未生成的图片索引 */
+async function autoResumeIndex() {
+  if (state.autoResumeBusy) return;
+  const input = $("in-folder").value.trim();
+  const output = $("out-folder").value.trim();
+  if (!input) return toast("请先选择输入文件夹", "warn");
+  if (!output) return toast("请先选择输出文件夹", "warn");
+
+  state.autoResumeBusy = true;
+  const btn = $("btn-auto-resume");
+  const oldText = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "扫描中…";
+  try {
+    const d = await postJSON("/api/resume-index", {
+      input_folder: input,
+      output_folder: output,
+      shuffle_order: $("chk-shuffle").checked,
+    }, 120000);
+    if (!d.ok) return toast(d.error || "扫描失败", "err", 6000);
+    if (d.all_done) {
+      toast(`输出文件夹里 ${d.total} 张已全部生成，无需续跑`, "info", 6000);
+      return;
+    }
+    $("start-index").value = d.index;
+    if (!state.settings) state.settings = {};
+    state.settings.start_index = d.index;
+    if (d.settings) mergeServerMeta(d.settings);
+    updateFolderHints();
+    toast(`已完成 ${d.processed}/${d.total} 张，已填入第 ${d.index + 1} 张`
+      + `（索引 ${d.index}）`, "ok", 6000);
+  } catch (e) {
+    toast("扫描失败（连接中断）", "err", 6000);
+  } finally {
+    state.autoResumeBusy = false;
+    btn.textContent = oldText;
+    btn.disabled = false;
+  }
+}
+
 async function refreshInputCount() {
   const folder = $("in-folder").value.trim();
   if (!folder) {
@@ -1080,6 +1121,7 @@ function syncControls(d) {
   document.querySelectorAll('[data-browse="input"],[data-browse="output"],[data-browse="comfy-input"],[data-browse="control-pool"]').forEach((b) => {
     b.disabled = locked;
   });
+  $("btn-auto-resume").disabled = locked || !!state.autoResumeBusy;
   $("btn-reload").disabled = locked;
   $("btn-start").disabled = locked || state.startPending;
   $("btn-pause").disabled = !locked || d.paused || d.waiting_semi || d.stopping;
@@ -2662,6 +2704,7 @@ function bindEvents() {
     updateFolderHints();
     saveSoon();
   });
+  $("btn-auto-resume").addEventListener("click", autoResumeIndex);
   $("btn-refresh-lora").addEventListener("click", () => refreshModels("lora"));
   $("btn-refresh-checkpoint").addEventListener("click", () => refreshModels("checkpoint"));
 

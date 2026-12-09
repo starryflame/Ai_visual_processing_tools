@@ -26,6 +26,17 @@ from panel import ImagePanel
 from utils import fill_image_with_background, crop_to_square, crop_to_region, generate_renamed_filename, get_image_files, stitch_pair_preview, prepare_for_tk
 
 
+def _batch_shuffle_default():
+    """读取动漫转写实最近一次运行的乱序设置，作为读图顺序的默认值。"""
+    try:
+        import json
+        state = (Path(__file__).resolve().parents[2]
+                 / "comfyui" / "batch_anime2real_state.json")
+        return bool(json.loads(state.read_text("utf-8")).get("shuffle_order"))
+    except Exception:
+        return False
+
+
 class ImagePairToolGUI:
     """图片配对工具 GUI 界面"""
 
@@ -45,6 +56,8 @@ class ImagePairToolGUI:
         self.only_marked_var = tk.BooleanVar(value=False)  # 批量导出时只导出被手动标记的配对
         self.pair_format_var = tk.BooleanVar(value=False)  # 导出为 start/end 格式：N_start / N_end 直接存入输出文件夹（不勾选则导出 control/target）
         self.crop_var = tk.BooleanVar(value=False)  # 使用手动裁剪区域
+        # 读图顺序：默认跟随动漫转写实最近一次的乱序设置
+        self.shuffle_read_var = tk.BooleanVar(value=_batch_shuffle_default())
         self._crop_region = None  # 相对比例 (x0, y0, x1, y1)，0~1
         self._crop_ratio = None   # 锁定的宽高比 (w, h)，用于精确对齐裁剪像素
 
@@ -192,6 +205,23 @@ class ImagePairToolGUI:
         self.list_column_frame.pack_propagate(False)  # 固定宽度
         list_column_frame = self.list_column_frame
 
+        # 读图顺序：与动漫转写实相同的固定乱序（按文件名哈希）
+        shuffle_row = tk.Frame(list_column_frame,
+                               bg=DARK_BG if self.dark_mode else None)
+        shuffle_row.pack(fill=tk.X, pady=(0, 5))
+        tk.Checkbutton(
+            shuffle_row,
+            text="乱序读取（与转写实一致）",
+            variable=self.shuffle_read_var,
+            command=self.on_shuffle_read_changed,
+            bg=DARK_BG if self.dark_mode else None,
+            fg=DARK_FG if self.dark_mode else None,
+            activebackground=DARK_BG if self.dark_mode else None,
+            activeforeground=DARK_FG if self.dark_mode else None,
+            selectcolor=DARK_HIGHLIGHT,
+            anchor="w",
+        ).pack(fill=tk.X)
+
         # 左侧面板列表框（上半部分）
         left_list_frame = tk.LabelFrame(list_column_frame, text="左侧面板列表",
                                         padx=5, pady=5,
@@ -299,6 +329,19 @@ class ImagePairToolGUI:
                                      bg=DARK_ENTRY_BG if self.dark_mode else None,
                                      fg=DARK_FG if self.dark_mode else None)
         self.status_label.pack(fill=tk.X)
+
+    def on_shuffle_read_changed(self):
+        """切换读图顺序后重排两侧列表（保持各自当前图片）。"""
+        left = getattr(self, "left_panel", None)
+        right = getattr(self, "right_panel", None)
+        if left is not None and left.image_files:
+            left.refresh_images(preserve_current=True)
+            # 开启乱序时左栏刷新会顺带重排右栏；关闭时需手动补一次
+            if (right is not None and right.image_files
+                    and not self.shuffle_read_var.get()):
+                right.refresh_images(preserve_current=True)
+        elif right is not None and right.image_files:
+            right.refresh_images(preserve_current=True)
 
     def bind_keyboard_shortcuts(self):
         """绑定键盘快捷键"""

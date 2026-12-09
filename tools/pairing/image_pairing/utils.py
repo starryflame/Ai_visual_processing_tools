@@ -201,3 +201,34 @@ def get_image_files(folder_path):
 
     return [f for f in os.listdir(folder_path)
             if Path(f).suffix.lower() in IMAGE_EXTENSIONS]
+
+
+def stable_shuffle_key(name):
+    """与动漫转写实一致的固定乱序规则：按文件名（小写）的 SHA-256 排序。
+
+    同一批文件名无论何时、在哪个工具里读取，顺序都完全一致。
+    """
+    import hashlib
+    low = name.lower()
+    return (hashlib.sha256(low.encode("utf-8")).hexdigest(), low)
+
+
+def order_files_for_reading(files, reference_files=None):
+    """按固定乱序排列读取顺序。
+
+    传入 reference_files（通常是左栏/control 的列表）时，优先按参考列表中
+    主文件名的位置对齐——target 与 control 扩展名不同也能保持同一顺序；
+    参考列表里没有的文件按自身文件名的哈希排在后面。
+    """
+    from pathlib import Path
+
+    if reference_files:
+        order = {}
+        for i, name in enumerate(reference_files):
+            order.setdefault(Path(name).stem.lower(), i)
+        if any(Path(f).stem.lower() in order for f in files):
+            return sorted(files, key=lambda f: (
+                order.get(Path(f).stem.lower(), len(order)),
+                stable_shuffle_key(f),
+            ))
+    return sorted(files, key=stable_shuffle_key)

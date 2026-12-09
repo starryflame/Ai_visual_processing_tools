@@ -117,6 +117,13 @@
                 <label class="switch"><input type="checkbox" id="chk-shuffle"> 乱序执行（固定顺序）</label>
               </div>
               <div class="hint" id="shuffle-hint">按文件名固定打乱，每次运行顺序一致；浏览对比图也按此顺序</div>
+
+              <div class="inline-field">
+                <label class="field-label" for="start-index">起始索引</label>
+                <input id="start-index" class="text-input num" type="number" min="0" step="1">
+                <button id="btn-auto-resume" class="btn ghost small" type="button" title="扫描输出文件夹，自动定位第一个尚未生成的图片">自动定位</button>
+              </div>
+              <div class="hint" id="start-hint">0 = 从第一张开始</div>
             </div>
           </div>
         </section>
@@ -186,12 +193,6 @@
                 <input id="resolution" class="text-input num" type="number" min="0" max="4096" step="32">
                 <span class="unit" id="resolution-hint">输入分辨率 · 0 = 原始尺寸 · 默认 1536</span>
               </div>
-
-              <div class="inline-field">
-                <label class="field-label" for="start-index">起始索引</label>
-                <input id="start-index" class="text-input num" type="number" min="0" step="1">
-              </div>
-              <div class="hint" id="start-hint">0 = 从第一张开始</div>
             </div>
           </div>
         </section>

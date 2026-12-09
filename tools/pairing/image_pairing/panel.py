@@ -29,7 +29,7 @@ from config import (
     PREVIEW_MIN_CANVAS_H, PREVIEW_RESIZE_DEBOUNCE_MS, PREVIEW_RESIZE_MIN_DELTA,
     PREVIEW_POLL_MS, PREVIEW_PREFETCH_QUEUE_MAX
 )
-from utils import get_image_files, prepare_for_tk
+from utils import get_image_files, order_files_for_reading, prepare_for_tk
 
 
 class ImagePanel:
@@ -372,9 +372,28 @@ class ImagePanel:
             self.folder_path.set(folder)
             self.refresh_images()
 
-    def refresh_images(self, files=None):
-        """刷新图片列表（files 传入时按数字序号排序，否则扫描整个文件夹）"""
+    def _shuffle_reading_enabled(self):
+        """主窗口的「乱序读取」开关是否开启。"""
+        var = getattr(self.main_window, "shuffle_read_var", None)
+        try:
+            return bool(var and var.get())
+        except Exception:
+            return False
+
+    def _shuffle_reference_files(self):
+        """右栏排序时参考左栏（control）的文件顺序。"""
+        left = getattr(self.main_window, "left_panel", None)
+        if left is not None and left is not self and left.image_files:
+            return left.image_files
+        return None
+
+    def refresh_images(self, files=None, preserve_current=False):
+        """刷新图片列表（files 传入时按数字序号排序，否则扫描整个文件夹）。"""
         folder = self.folder_path.get()
+        prev_name = None
+        if (preserve_current and self.image_files
+                and 0 <= self.current_index < len(self.image_files)):
+            prev_name = self.image_files[self.current_index]
 
         # 重新扫描：缓存和所有在途任务全部失效
         self._folder_gen += 1
@@ -390,14 +409,25 @@ class ImagePanel:
             self.image_files = get_image_files(folder)
             self.image_files.sort()
 
+        # 「乱序读取（与转写实一致）」：左栏按文件名哈希排列；右栏按左栏
+        # 的主文件名顺序对齐，保证 control / target 两侧列表完全同序。
+        if self._shuffle_reading_enabled():
+            self.image_files = order_files_for_reading(
+                self.image_files, self._shuffle_reference_files())
+
         if self.listbox is not None:
             self.listbox.delete(0, tk.END)
             for i, img in enumerate(self.image_files):
                 self.listbox.insert(tk.END, f"{i + 1}. {img}")
 
         self.current_index = 0
+        if prev_name:
+            try:
+                self.current_index = self.image_files.index(prev_name)
+            except ValueError:
+                pass
         if self.image_files:
-            self.show_image(0)
+            self.show_image(self.current_index)
         else:
             self.clear_preview()
 
@@ -407,6 +437,13 @@ class ImagePanel:
         if self.main_window and hasattr(self.main_window, '_refresh_mark_highlights'):
             self.main_window._refresh_mark_highlights()
         self._notify_pair_changed()
+
+        # 左栏（control）顺序变化时，让右栏跟着重排（保持各自当前图片）
+        if (self._shuffle_reading_enabled() and self.main_window
+                and self is getattr(self.main_window, "left_panel", None)):
+            right = getattr(self.main_window, "right_panel", None)
+            if right is not None and right.image_files:
+                right.refresh_images(preserve_current=True)
 
     def on_select(self, event):
         """列表选择事件 - 点击图片时检测另一侧同名文件并选中（支持不同后缀名配对）"""

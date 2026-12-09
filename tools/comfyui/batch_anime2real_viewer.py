@@ -278,6 +278,70 @@ def _json_body():
     return data if isinstance(data, dict) else {}
 
 
+def compute_resume_index(input_folder, output_folder, shuffle=False):
+    """扫描输出文件夹的 target/，计算第一个尚未生成的输入索引。
+
+    判定规则：
+    - 输入顺序与批处理完全一致（含固定乱序）；
+    - target/ 中存在同名主文件名（stem）+ 图片扩展名、且大小 > 0 的文件，
+      视为该输入已生成；
+    - 返回第一个缺失的位置。从该位置继续执行，后面的缺口也会被依次补齐。
+
+    只读操作，不创建/修改任何文件。
+    """
+    images = list_input_images(input_folder, shuffle=shuffle)
+    base = {
+        "ok": False, "total": len(images), "processed": 0, "index": 0,
+        "all_done": False, "first_missing": "", "last_processed": "",
+        "last_processed_index": -1,
+    }
+    if not images:
+        base["error"] = "输入文件夹中没有图片"
+        return base
+
+    stems = set()
+    target_dir = Path(output_folder) / "target" if output_folder else None
+    if target_dir is not None and target_dir.is_dir():
+        try:
+            with os.scandir(str(target_dir)) as it:
+                for e in it:
+                    try:
+                        if e.is_symlink() or not e.is_file(
+                                follow_symlinks=False):
+                            continue
+                        if Path(e.name).suffix.lower() not in IMAGE_EXTS:
+                            continue
+                        st = e.stat(follow_symlinks=False)
+                    except OSError:
+                        continue
+                    if st.st_size > 0:
+                        stems.add(Path(e.name).stem.lower())
+        except OSError:
+            pass
+
+    processed = 0
+    last_index = -1
+    first_missing = len(images)
+    for i, name in enumerate(images):
+        if Path(name).stem.lower() in stems:
+            processed += 1
+            last_index = i
+        elif first_missing == len(images):
+            first_missing = i
+
+    all_done = first_missing >= len(images)
+    return {
+        "ok": True,
+        "total": len(images),
+        "processed": processed,
+        "index": len(images) if all_done else first_missing,
+        "all_done": all_done,
+        "first_missing": "" if all_done else images[first_missing],
+        "last_processed": images[last_index] if last_index >= 0 else "",
+        "last_processed_index": last_index,
+    }
+
+
 def safe_file_in(base_dir, name, allow_symlink=False):
     """在 base_dir 内安全解析文件，阻止目录穿越。非法/不存在返回 None。
 
@@ -1635,6 +1699,53 @@ def api_input_list():
         first=images[0] if images else "",
         last=images[-1] if images else "",
     )
+
+
+@app.route("/api/resume-index", methods=["POST"])
+def api_resume_index():
+    """扫描输出文件夹，自动填入继续执行的起始索引。"""
+    data = _json_body()
+    if data is None:
+        return jsonify(ok=False, error="需要 JSON 请求"), 415
+    if RUNNER.running:
+        return jsonify(ok=False, error="任务运行中，暂不能自动定位"), 409
+
+    # 同步界面当前选择的文件夹/顺序，避免防抖保存尚未落盘时算错位置
+    patch = {}
+    if isinstance(data.get("input_folder"), str):
+        patch["input_folder"] = data["input_folder"].strip()
+    if isinstance(data.get("output_folder"), str):
+        patch["output_folder"] = data["output_folder"].strip()
+    if isinstance(data.get("shuffle_order"), bool):
+        patch["shuffle_order"] = data["shuffle_order"]
+    if patch:
+        try:
+            STORE.update(patch, save=True)
+        except OSError as e:
+            return jsonify(ok=False, error=f"保存参数失败：{e}")
+
+    s = STORE.get()
+    input_folder = s.get("input_folder") or ""
+    output_folder = s.get("output_folder") or ""
+    if not input_folder or not os.path.isdir(input_folder):
+        return jsonify(ok=False, error="请先选择有效的输入文件夹")
+    if not output_folder:
+        return jsonify(ok=False, error="请先选择输出文件夹")
+
+    result = compute_resume_index(
+        input_folder, output_folder,
+        shuffle=bool(s.get("shuffle_order")))
+    if not result.get("ok"):
+        return jsonify(result)
+    if not result["all_done"]:
+        try:
+            STORE.update({"start_index": result["index"]}, save=True)
+        except OSError as e:
+            result["ok"] = False
+            result["error"] = f"保存断点失败：{e}"
+            return jsonify(result)
+    result["settings"] = STORE.payload()
+    return jsonify(result)
 
 
 # ============================================================
