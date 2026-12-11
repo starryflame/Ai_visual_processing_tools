@@ -28,7 +28,7 @@
       <div class="server-pill" id="server-pill" title="网页服务连接状态">
         <span class="dot" id="server-dot"></span><span id="server-text">已连接</span>
       </div>
-      <span id="remote-tag" class="tag tag-warn hidden" title="远程访问：已关闭历史记录与对比组浏览，仅保留控制台与实时预览">远程 · 省流</span>
+      <span id="remote-tag" class="tag tag-warn hidden" title="远程访问：可浏览对比组与历史任务目录，图片经转发链路传输">远程</span>
       <button id="btn-drawer" class="btn ghost compact" type="button" title="打开对比组列表">
         <span class="btn-label">对比组</span><span class="badge" id="pair-badge">0</span>
       </button>
@@ -116,7 +116,7 @@
               <div class="shuffle-row">
                 <label class="switch"><input type="checkbox" id="chk-shuffle"> 乱序执行（固定顺序）</label>
               </div>
-              <div class="hint" id="shuffle-hint">按文件名固定打乱，每次运行顺序一致；浏览对比图也按此顺序</div>
+              <div class="hint" id="shuffle-hint">按文件名固定打乱，每次运行顺序一致</div>
 
               <div class="inline-field">
                 <label class="field-label" for="start-index">起始索引</label>
@@ -251,17 +251,24 @@
         <div class="nav-cluster">
           <button id="btn-prev" class="btn ghost small" type="button" title="上一对（↑）" aria-keyshortcuts="ArrowUp">◀ 上一对</button>
           <button id="btn-next" class="btn ghost small" type="button" title="下一对（↓）" aria-keyshortcuts="ArrowDown">下一对 ▶</button>
-          <label class="switch">
+          <button id="btn-requeue" class="btn warn small" type="button" disabled title="将当前显示的原图加入待执行列表，重新生成并覆盖对应的生成图（插队为下一张）">⏭ 重生成</button>
+          <label class="switch" title="只切换列表与上下切图的排序，不会自动跳到最新：勾选按生成时间（新生成的在末尾），取消按固定（哈希）浏览顺序。刷新、任务结束、断线重连都不会挪动你正在看的位置；想看最新一张请点右边的 ↻。选择会被记住">
             <input type="checkbox" id="chk-follow" checked>
-            <span>跟随最新</span>
+            <span>按生成时间</span>
           </label>
-          <button id="btn-pairs-refresh" class="icon-btn small" type="button" title="刷新对比组" aria-label="刷新对比组">↻</button>
+          <button id="btn-pairs-refresh" class="icon-btn small" type="button" title="刷新对比组并跳到最新一张" aria-label="刷新对比组并跳到最新一张">↻</button>
           <div class="fit-switch" role="group" aria-label="图像适配方式">
             <button type="button" data-fit="contain" class="active" aria-pressed="true" title="适应：完整显示，等比放大居中">适应</button>
             <button type="button" data-fit="cover" aria-pressed="false" title="铺满：等比放大并裁切边缘">铺满</button>
           </div>
         </div>
         <div class="stage-info ellipsis" id="stage-info">共 0 组对比图</div>
+      </div>
+
+      <div id="priority-bar" class="priority-bar hidden" aria-label="待执行列表">
+        <span class="priority-label">⏭ 待执行</span>
+        <div id="priority-items" class="priority-items"></div>
+        <button id="btn-priority-clear" class="btn ghost tiny" type="button" title="清空待执行列表">清空</button>
       </div>
 
       <div class="compare" id="compare" data-fit="contain">
@@ -340,6 +347,69 @@
   </aside>
 
   <div class="scrim" id="scrim"></div>
+
+  <div class="modal hidden" id="del-modal" role="alertdialog" aria-modal="true"
+       aria-labelledby="del-title" aria-describedby="del-note">
+    <div class="modal-card del-card">
+      <header class="modal-head del-head">
+        <div>
+          <span class="tag tag-danger">不可恢复</span>
+          <h2 id="del-title">删除这组对比图？</h2>
+          <p class="modal-sub">将从输出文件夹真正删除下列文件，删除后无法找回。</p>
+        </div>
+      </header>
+      <div class="del-body">
+        <div class="del-thumbs">
+          <figure class="del-fig in">
+            <div class="del-imgwrap"><img id="del-img-control" alt="待删原图" decoding="async" draggable="false"></div>
+            <figcaption>control · 原图</figcaption>
+          </figure>
+          <figure class="del-fig out">
+            <div class="del-imgwrap"><img id="del-img-target" alt="待删生成图" decoding="async" draggable="false"></div>
+            <figcaption>target · 生成图</figcaption>
+          </figure>
+        </div>
+        <p class="del-name" id="del-name"></p>
+        <ul class="del-files" id="del-files"></ul>
+        <p class="del-note" id="del-note">输入文件夹与统一原图库中的原图不受影响。确认前请核对该对比组是否还需要保留。</p>
+      </div>
+      <footer class="modal-foot del-foot">
+        <button id="btn-del-cancel" class="btn ghost" type="button">取消</button>
+        <button id="btn-del-ok" class="btn danger" type="button">✕ 确认删除</button>
+      </footer>
+    </div>
+  </div>
+
+  <div class="modal hidden" id="req-modal" role="alertdialog" aria-modal="true"
+       aria-labelledby="req-title" aria-describedby="req-note">
+    <div class="modal-card del-card req-card">
+      <header class="modal-head del-head req-head">
+        <div>
+          <span class="tag tag-warn">插队重生成</span>
+          <h2 id="req-title">重新生成这一组？</h2>
+          <p class="modal-sub">原图会插队为下一张，完成后覆盖右侧的生成图。</p>
+        </div>
+      </header>
+      <div class="del-body">
+        <div class="del-thumbs">
+          <figure class="del-fig in">
+            <div class="del-imgwrap"><img id="req-img-control" alt="待重新生成的原图" decoding="async" draggable="false"></div>
+            <figcaption>control · 原图</figcaption>
+          </figure>
+          <figure class="del-fig out">
+            <div class="del-imgwrap"><img id="req-img-target" alt="当前的生成图" decoding="async" draggable="false"></div>
+            <figcaption>target · 当前生成图</figcaption>
+          </figure>
+        </div>
+        <p class="del-name" id="req-name"></p>
+        <p class="del-note" id="req-note">确认后这一组会加入待执行列表，排在当前这张之后作为下一张处理，原来的生成图在完成后被覆盖。再按一次空格键（或点「确认重生成」）才会执行。</p>
+      </div>
+      <footer class="modal-foot del-foot req-foot">
+        <button id="btn-req-cancel" class="btn ghost" type="button">取消</button>
+        <button id="btn-req-ok" class="btn warn" type="button">⏭ 确认重生成</button>
+      </footer>
+    </div>
+  </div>
 
   <div class="modal hidden" id="dir-modal" role="dialog" aria-modal="true" aria-labelledby="dir-modal-title">
     <div class="modal-card dir-card">

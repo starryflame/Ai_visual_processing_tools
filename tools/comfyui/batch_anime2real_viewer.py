@@ -21,6 +21,10 @@ tools/comfyui 下运行。参数沿用原桌面版文件格式：
     output/control/<原名>             原图副本（保留原扩展名）
     output/target/<主文件名>.<扩展名>   ComfyUI 生成的图片（原样写入字节）
 
+浏览历史对比图时可以点「⏭ 重生成」，把当前原图插入待执行列表：
+运行中排到当前图片之后优先处理，空闲时立即启动；结果直接覆盖该
+对比组原有的 target 图。插队运行不改动主批次的断点。
+
 用法:
     python batch_anime2real_viewer.py [--port 8765] [--no-browser]
                                      [--comfy 127.0.0.1:8188]
@@ -38,13 +42,20 @@ tools/comfyui 下运行。参数沿用原桌面版文件格式：
     ANIME2REAL_VIEWER_STATE_FILE  覆盖查看器状态文件路径
     ANIME2REAL_MODELS_ROOT        覆盖模型根目录（默认 J:\\models）
     ANIME2REAL_COMFY              ComfyUI 地址（同 --comfy）
+    ANIME2REAL_THUMB_CACHE        缩略图缓存目录（默认 <项目>/.cache/thumbs）
+    ANIME2REAL_THUMB_WORKERS      缩略图并发解码路数（默认 CPU 核数的一半）
+    ANIME2REAL_THUMB_TTL_DAYS     缩略图保留天数（默认 7，<=0 不清理）
 """
 
 import argparse
 import copy
+import errno
+import hashlib
 import json
 import logging
+import mimetypes
 import os
+import shutil
 import socket
 import string
 import subprocess
@@ -57,7 +68,8 @@ from collections import deque
 from pathlib import Path
 
 import requests
-from flask import Flask, jsonify, request, send_file, send_from_directory
+from flask import (Flask, jsonify, make_response, request, send_file,
+                   send_from_directory)
 
 # ComfyUI 处理器、工作流节点映射、预设/状态默认位置统一放在共享核心
 # anime2real_core.py（纯处理层，不依赖 tkinter）。
@@ -675,6 +687,15 @@ class BatchRunner:
         self.mode = "全自动模式"
         self.processor = None
 
+        # 插队重生成队列：浏览历史对比图时把原图加进来，当前图片完成后
+        # 优先处理；空闲时则自动启动一次只消费该队列的运行。
+        self.priority = deque()
+        self.priority_active = None
+        self.priority_done = 0
+        self.priority_fail = 0
+        self.priority_only = False
+        self._priority_seq = 0
+
         self.logs = deque(maxlen=1000)
         self.log_seq = 0
         self._run_id = 0
@@ -729,6 +750,17 @@ class BatchRunner:
             current_elapsed = (
                 round(max(0.0, time.time() - self.current_started), 2)
                 if self.current_started is not None else None)
+            priority = [
+                {
+                    "id": it["id"],
+                    "name": it["name"],
+                    "job": it["job"],
+                    "control_name": it["control_name"],
+                    "from_input": it["from_input"],
+                }
+                for it in self.priority
+            ]
+            priority_active = copy.deepcopy(self.priority_active)
             return {
                 "ok": True,
                 "server_epoch": SERVER_EPOCH,
@@ -757,6 +789,11 @@ class BatchRunner:
                 "input_folder": self.input_folder,
                 "output_folder": self.output_folder,
                 "mode": self.mode,
+                "priority": priority,
+                "priority_active": priority_active,
+                "priority_only": self.priority_only,
+                "priority_done": self.priority_done,
+                "priority_fail": self.priority_fail,
                 "logs": logs,
                 "last_seq": self.log_seq,
             }
@@ -870,6 +907,10 @@ class BatchRunner:
             self.last_result = None
             self.last_summary = ""
             self.completed = False
+            self.priority_only = False
+            self.priority_active = None
+            self.priority_done = 0
+            self.priority_fail = 0
             self._run_id += 1
             self._semi_token = 0
 
@@ -900,6 +941,9 @@ class BatchRunner:
             self.log(f"   工作流：{s['workflow']} · " + " · ".join(params))
             if processor.has_lora_node:
                 self.log(f"   LoRA：{s['lora']}")
+            if self.priority:
+                self.log(f"⏭ 待执行列表有 {len(self.priority)} 张插队任务，"
+                         "将优先处理", "warn")
 
             self._thread = threading.Thread(
                 target=self._run,
@@ -970,6 +1014,370 @@ class BatchRunner:
                 self.stop_event.set()
             self.semi_event.set()
         return True, ""
+
+    # ---------- 插队重生成 ----------
+    def _resolve_regenerate_source(self, job, name, control_name=None,
+                                   from_input=False):
+        """定位重新生成要用的原图，返回 (job 路径, 原图路径, 错误)。
+
+        优先用任务目录 control/ 里的图；尚未生成 target 的对比组
+        （control_from_input）退回当前输入文件夹找原图。
+        """
+        if not isinstance(job, str) or not job.strip():
+            return None, None, "缺少任务文件夹"
+        job_path = Path(job)
+        if not job_path.is_dir():
+            return None, None, "任务文件夹不存在"
+        if not isinstance(name, str) or not name.strip():
+            return None, None, "缺少对比组名称"
+        stem = Path(name.strip()).stem
+        if not stem:
+            return None, None, "对比组名称无效"
+
+        picked = None
+        control_dir = job_path / "control"
+        if isinstance(control_name, str) and control_name.strip():
+            f = safe_file_in(control_dir, control_name.strip(),
+                             allow_symlink=True)
+            if (f is not None and f.suffix.lower() in INPUT_EXTS
+                    and f.stem == stem):
+                picked = f
+        if picked is None and control_dir.is_dir():
+            try:
+                for p in control_dir.iterdir():
+                    if p.suffix.lower() not in INPUT_EXTS:
+                        continue
+                    if p.stem == stem and p.is_file():
+                        picked = p
+                        break
+            except OSError:
+                pass
+        if picked is None and from_input:
+            folder = (self.store.get().get("input_folder") or "").strip()
+            if folder:
+                try:
+                    for p in Path(folder).iterdir():
+                        if (p.suffix.lower() in INPUT_EXTS
+                                and p.stem == stem and p.is_file()):
+                            picked = p
+                            break
+                except OSError:
+                    pass
+        if picked is None:
+            return None, None, "找不到这张原图（control 或输入文件夹）"
+        return job_path, picked, ""
+
+    def enqueue_regenerate(self, job, name, control_name=None,
+                           from_input=False):
+        """把对比组的原图加入插队队列，返回 (ok, error, info)。
+
+        运行中：排到当前图片之后优先处理；空闲：立即启动一次只处理
+        队列的运行，生成结果直接覆盖该对比组原有的 target 图。
+        """
+        job_path, input_path, error = self._resolve_regenerate_source(
+            job, name, control_name, from_input)
+        if error:
+            return False, error, {}
+        stem = Path(name.strip()).stem
+        key = os.path.normcase(os.path.abspath(str(input_path)))
+
+        with self.lock:
+            if self.stopping:
+                return False, "任务正在停止，请稍后再试", {}
+            for i, queued in enumerate(self.priority):
+                if os.path.normcase(os.path.abspath(
+                        queued["input_path"])) == key:
+                    return True, "", {
+                        "message": f"「{stem}」已在待执行列表中（第 {i + 1} 位）",
+                        "position": i + 1,
+                        "duplicate": True,
+                    }
+            # 这一张正在重新生成（插队当前张）或正被主批次生成：同样不重复添加，
+            # 否则会白跑一次并覆盖同一张 target
+            if self.pair_busy(str(job_path), stem):
+                active = self.priority_active
+                if active and active.get("name") == stem:
+                    message = f"「{stem}」正在重新生成，不会重复添加"
+                else:
+                    message = f"「{stem}」正在生成中，不会重复添加"
+                return True, "", {"message": message, "duplicate": True}
+            self._priority_seq += 1
+            item = {
+                "id": self._priority_seq,
+                "name": stem,
+                "job": str(job_path),
+                "input_path": str(input_path),
+                "control_name": input_path.name,
+                "from_input": bool(from_input),
+                "added_at": time.time(),
+            }
+            self.priority.append(item)
+            position = len(self.priority)
+            running = self.running
+            waiting = self.waiting_semi
+            if running:
+                self.log(f"⏭ 已加入待执行：{stem}（第 {position} 位）", "warn")
+
+        if running:
+            message = (f"已插队：{stem} 将在本次确认后优先处理"
+                       if waiting else
+                       f"已插队：{stem} 将在当前图片完成后优先处理")
+            return True, "", {"message": message, "position": position}
+
+        ok, error = self.start_priority_run()
+        if not ok:
+            with self.lock:
+                kept = [x for x in self.priority if x["id"] != item["id"]]
+                self.priority.clear()
+                self.priority.extend(kept)
+            return False, error, {}
+        return True, "", {"message": f"已开始重新生成：{stem}", "position": 0}
+
+    def remove_priority(self, item_id):
+        try:
+            item_id = int(item_id)
+        except (TypeError, ValueError):
+            return False, "无效的任务编号"
+        with self.lock:
+            kept = [x for x in self.priority if x["id"] != item_id]
+            if len(kept) == len(self.priority):
+                return False, "任务不在待执行列表中"
+            self.priority.clear()
+            self.priority.extend(kept)
+        return True, ""
+
+    def pair_busy(self, job, stem):
+        """这一对比组是否正在生成（主批次或插队），删除前用来避让。"""
+        if not stem:
+            return False
+        with self.lock:
+            active = self.priority_active
+            if active and active.get("name") == stem:
+                return True
+            current = self.current_file or ""
+            if current and Path(current).stem == stem:
+                return True
+        return False
+
+    def drop_priority_for(self, job, stem):
+        """删除对比组时顺手移除指向它的待执行项，避免删完又被重新生成。
+
+        正在生成的那一张不在这里处理（pair_busy 已让删除请求避让）。
+        """
+        key = os.path.normcase(os.path.abspath(str(job)))
+        with self.lock:
+            kept, dropped = [], 0
+            for item in self.priority:
+                same_job = os.path.normcase(
+                    os.path.abspath(item.get("job", ""))) == key
+                if item.get("name") == stem and same_job:
+                    dropped += 1
+                else:
+                    kept.append(item)
+            if dropped:
+                self.priority.clear()
+                self.priority.extend(kept)
+        return dropped
+
+    def clear_priority(self):
+        with self.lock:
+            count = len(self.priority)
+            self.priority.clear()
+        return count
+
+    def start_priority_run(self):
+        """空闲时立即启动一次只消费插队队列的运行。
+
+        插队任务自带原图与输出目录，不依赖输入文件夹/断点，也不会
+        改动主批次的断点与上次运行摘要。
+        """
+        with self.lock:
+            if self.running:
+                return True, ""
+            if not self.priority:
+                return False, "待执行列表为空"
+
+        s = self.store.get()
+        processor = ComfyUIBatchProcessor(
+            server_address=self.comfy_address,
+            workflow_name=s["workflow"],
+        )
+        if not processor.workflow_file_exists:
+            return False, (
+                "工作流文件不存在："
+                f"{os.path.basename(processor.workflow_path)}"
+                "（请检查 工作流 目录，或换一个工作流）")
+        if processor.has_lora_node and not s["lora"]:
+            return False, "当前工作流需要 LoRA，请先选择 LoRA 模型"
+        if processor.has_checkpoint and not s["checkpoint"]:
+            return False, "当前工作流需要 Checkpoint，请先选择模型"
+
+        comfy_input_folder = (s.get("comfy_input_folder") or "").strip()
+        comfy_input_ok = bool(comfy_input_folder) and os.path.isdir(
+            comfy_input_folder)
+        pool_enabled = bool(s.get("control_pool_enabled", True))
+        pool_folder = (s.get("control_pool_folder") or "").strip()
+        control_pool = None
+        if pool_enabled and pool_folder:
+            try:
+                control_pool = ControlPool(pool_folder)
+            except Exception:
+                control_pool = None
+
+        try:
+            requests.get(f"http://{self.comfy_address}/system_stats",
+                         timeout=2)
+        except requests.RequestException:
+            return False, (
+                f"ComfyUI 未连接（{self.comfy_address}），"
+                "请先启动 ComfyUI 再重新生成")
+
+        with self.lock:
+            if self.running:
+                return True, ""
+            if not self.priority:
+                return False, "待执行列表为空"
+            self.running = True
+            self.paused = False
+            self.waiting_semi = False
+            self.stopping = False
+            self.stop_event.clear()
+            self.pause_event.set()
+            self.semi_event.clear()
+            self.semi_decision = None
+            self.semi_payload = None
+
+            self.processor = processor
+            self.input_folder = s.get("input_folder", "")
+            self.output_folder = s.get("output_folder", "")
+            self.comfy_input_folder = (comfy_input_folder
+                                       if comfy_input_ok else "")
+            self.control_pool = control_pool
+            # 插队任务不参与半自动确认，确认流程只属于主批次
+            self.mode = "全自动模式"
+            self.index = 0
+            self.total = 0
+            self.success = 0
+            self.fail = 0
+            self.gen_seconds = 0.0
+            self.gen_count = 0
+            self.gen_stats = {}
+            self.current_res_key = ""
+            self.current_file = ""
+            self.current_started = None
+            self.started_at = time.time()
+            self.finished_at = None
+            self.last_result = None
+            self.last_summary = ""
+            self.completed = False
+            self.priority_only = True
+            self.priority_active = None
+            self.priority_done = 0
+            self.priority_fail = 0
+            self._run_id += 1
+            self._semi_token = 0
+
+            queued = len(self.priority)
+            self.log("─" * 20 + " 插队重生成 " + "─" * 20)
+            self.log(f"▶ 开始重新生成 {queued} 张原图（覆盖对应的生成图）")
+            self.log(f"   工作流：{s['workflow']}")
+            if self.priority[0]["name"]:
+                self.log(f"   下一张：{self.priority[0]['name']}")
+
+            self._thread = threading.Thread(
+                target=self._run,
+                args=(dict(s), [], 0, processor),
+                daemon=True,
+                name="a2r-priority",
+            )
+            self._thread.start()
+        return True, ""
+
+    def _priority_count(self):
+        with self.lock:
+            return len(self.priority)
+
+    def _pop_priority(self):
+        with self.lock:
+            if self.priority:
+                return self.priority.popleft()
+            return None
+
+    def _process_priority_item(self, item, live, processor):
+        """处理一条插队任务，结果直接写入该对比组所在目录。
+
+        返回 "ok" / "fail" / "stopped" / "conn"；连接中断会让调用方
+        中止本次运行，避免后面的任务连续失败。
+        """
+        prompt = (live.get("prompt") or "").strip()
+        lora = live.get("lora", "") if processor.has_lora_node else None
+        checkpoint = (live.get("checkpoint", "")
+                      if processor.has_checkpoint else None)
+        steps = live.get("steps", 9)
+        resize = live.get("resize_longest_edge", 2048)
+        resolution = live.get("resolution", 1536)
+
+        name = item["name"]
+        job = item["job"]
+        input_path = item["input_path"]
+        control_dir = os.path.join(job, "control")
+        target_dir = os.path.join(job, "target")
+        try:
+            os.makedirs(control_dir, exist_ok=True)
+            os.makedirs(target_dir, exist_ok=True)
+        except OSError as e:
+            self.log(f"✗ 插队失败：{name} - 无法创建输出目录：{e}", "err")
+            with self.lock:
+                self.priority_fail += 1
+            return "fail"
+
+        with self.lock:
+            self.priority_active = {
+                "id": item["id"], "name": name, "job": job}
+            self.current_started = time.time()
+            self.current_res_key = _resolution_bucket(input_path, resize)
+        self.log(f"⏭ 插队重生成 {name}", "warn")
+
+        ok, result = False, ""
+        try:
+            workflow = processor.load_workflow()
+            ok, result = processor.process_image(
+                workflow,
+                input_path,
+                job,
+                control_dir,
+                target_dir,
+                prompt,
+                lora,
+                checkpoint,
+                resize,
+                resolution_value=resolution,
+                steps_value=steps,
+                stop_check=self.stop_event.is_set,
+                comfy_input_folder=getattr(self, "comfy_input_folder", ""),
+                control_pool=getattr(self, "control_pool", None),
+            )
+        except Exception as e:  # 单张异常不拖垮整个运行
+            ok, result = False, f"处理异常：{e}"
+
+        stopped = (not ok) and str(result) == "用户停止"
+        conn = (not ok) and str(result).startswith("ComfyUI 连接失败")
+        with self.lock:
+            self.priority_active = None
+            self.current_started = None
+            self.current_res_key = ""
+            if ok:
+                self.priority_done += 1
+            elif not stopped:
+                self.priority_fail += 1
+        if ok:
+            self.log(f"✓ 插队完成：{name} → {Path(result).name}", "ok")
+            return "ok"
+        if stopped:
+            self.log(f"⏹ 插队已停止：{name}", "warn")
+            return "stopped"
+        self.log(f"✗ 插队失败：{name} - {result}", "err")
+        return "conn" if conn else "fail"
 
     # ---------- 半自动确认 ----------
     def _wait_semi(self, next_index, images):
@@ -1085,7 +1493,7 @@ class BatchRunner:
                 self.log(f"清理 ComfyUI input 残留临时文件 {stale} 个", "warn")
 
         try:
-            while i < total:
+            while i < total or self._priority_count():
                 if self.stop_event.is_set():
                     reason = "stopped"
                     break
@@ -1106,6 +1514,23 @@ class BatchRunner:
                 steps = live.get("steps", 9)
                 resize = live.get("resize_longest_edge", 2048)
                 resolution = live.get("resolution", 1536)
+
+                # 插队任务优先：处理完直接回到循环，不推进主批次索引，
+                # 也不进入半自动确认（确认只针对主批次）
+                item = self._pop_priority()
+                if item is not None:
+                    status = self._process_priority_item(
+                        item, live, processor)
+                    if status == "conn":
+                        reason = "error"
+                        break
+                    if status == "stopped":
+                        reason = "stopped"
+                        break
+                    continue
+
+                if i >= total:
+                    break
 
                 filename = images[i]
                 input_path = os.path.join(self.input_folder, filename)
@@ -1223,6 +1648,22 @@ class BatchRunner:
 
         finished_normally = (i >= total) and reason != "error"
         with self.lock:
+            # 收尾瞬间可能有新任务加入待执行列表（入队时本次运行还没
+            # 标记结束）。在这里同一把锁内检查并续跑，避免任务被落下。
+            if (reason == "done" and self.priority
+                    and not self.stopping
+                    and not self.stop_event.is_set()):
+                self.log("⏭ 继续处理新加入的插队任务", "warn")
+                self._thread = threading.Thread(
+                    target=self._run,
+                    args=(self.store.get(), [], 0, self.processor),
+                    daemon=True,
+                    name="a2r-priority",
+                )
+                self._thread.start()
+                return
+
+            priority_only = self.priority_only
             self.running = False
             self.paused = False
             self.waiting_semi = False
@@ -1232,13 +1673,22 @@ class BatchRunner:
             self.finished_at = time.time()
             self.completed = finished_normally
             self.semi_payload = None
+            # priority_only 保留到下一次 start()：空闲时界面仍能显示
+            # 上一次是插队运行及其摘要
             if self.total:
                 self.index = min(self.index, self.total - 1)
             self.pause_event.set()
-            self.last_summary = (
-                f"成功 {self.success} · 失败 {self.fail} · "
-                f"共 {self.total} 张"
-            )
+            if priority_only:
+                self.last_summary = (
+                    f"插队成功 {self.priority_done} · "
+                    f"失败 {self.priority_fail}")
+            else:
+                summary = (f"成功 {self.success} · 失败 {self.fail} · "
+                           f"共 {self.total} 张")
+                if self.priority_done or self.priority_fail:
+                    summary += (f" · 插队成功 {self.priority_done}"
+                                f" / 失败 {self.priority_fail}")
+                self.last_summary = summary
             last_run = {
                 "success": self.success,
                 "fail": self.fail,
@@ -1247,23 +1697,32 @@ class BatchRunner:
                 "completed": finished_normally,
                 "finished_at": self.finished_at,
             }
+            queued = len(self.priority)
 
-        try:
-            self.store.update(
-                {"start_index": resumed_at, "last_run": last_run}, save=True)
-        except OSError as e:
-            self.log(f"⚠ 保存断点失败：{e}", "warn")
+        # 只处理插队任务的运行不是主批次，不改动断点与上次运行摘要
+        if not priority_only:
+            try:
+                self.store.update(
+                    {"start_index": resumed_at, "last_run": last_run},
+                    save=True)
+            except OSError as e:
+                self.log(f"⚠ 保存断点失败：{e}", "warn")
 
         if finished_normally:
             self.log(f"🎉 处理完成：{self.last_summary}", "ok")
         elif reason == "error":
             self.log(f"✗ 批次异常结束：{self.last_summary}", "err")
+        elif priority_only:
+            self.log(f"⏹ 已停止：{self.last_summary}", "warn")
         else:
             self.log(
                 f"⏹ 已停止：{self.last_summary}；"
                 f"下次将从第 {resumed_at + 1} 张（索引 {resumed_at}）继续",
                 "warn",
             )
+        if queued:
+            self.log(f"⏭ 待执行列表仍有 {queued} 张，将在下次开始时优先处理",
+                     "warn")
 
 
 RUNNER = BatchRunner(
@@ -1279,15 +1738,90 @@ _COMFY_STATUS = {"t": 0.0, "data": None}
 # 对比组扫描（沿用原查看器逻辑）
 # ============================================================
 
-def scan_pairs(job_path, input_dir=None, shuffle=False):
+def _pair_order_key(job_path):
+    """同一输出目录共用一个顺序文件：目录路径归一化后取 sha1。"""
+    try:
+        raw = os.path.normcase(os.path.abspath(str(job_path)))
+    except (TypeError, ValueError):
+        raw = str(job_path)
+    return hashlib.sha1(raw.encode("utf-8", "ignore")).hexdigest()[:20]
+
+
+def _pair_order_file(job_path):
+    return PAIR_ORDER_DIR / f"{_pair_order_key(job_path)}.json"
+
+
+def _load_pair_order(job_path):
+    """读取该目录已记录的浏览顺序（内存缓存优先，缺失时读盘）。"""
+    key = _pair_order_key(job_path)
+    with _PAIR_ORDER_LOCK:
+        cached = _PAIR_ORDER_CACHE.get(key)
+        if cached is not None:
+            return dict(cached)
+        data = {}
+        try:
+            obj = json.loads(_pair_order_file(job_path).read_text("utf-8"))
+            if isinstance(obj, dict):
+                data = {str(k): int(v) for k, v in obj.items()
+                        if isinstance(v, (int, float))}
+        except (OSError, ValueError):
+            data = {}
+        _PAIR_ORDER_CACHE[key] = dict(data)
+        return data
+
+
+def _save_pair_order(job_path, order):
+    """原子写入顺序文件；失败只影响顺序稳定性，不影响浏览。"""
+    try:
+        PAIR_ORDER_DIR.mkdir(parents=True, exist_ok=True)
+        path = _pair_order_file(job_path)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps(order, ensure_ascii=False),
+                       encoding="utf-8")
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def _stable_pair_order(job_path, pairs):
+    """给对比组一个稳定的浏览顺序，重生成不改变它所在的位置。
+
+    - 首次见到某个目录：用传入顺序（target 生成时间旧→新）作为初始序号，
+      也就是保持"生成顺序"这个直观排列，之后落盘固定。
+    - 之后新出现的对比组追加到末尾；已有的名字永远留在原位。
+    - 记录不随文件消失而删除：重新生成的那一瞬间 target 会被重写，
+      扫描时可能短暂看不到这一组，如果这时把序号清掉，它恢复后就会
+      跑到列表末尾，浏览位置照样被带走。所以只增不删。
+    """
+    if not pairs:
+        return pairs
+    key = _pair_order_key(job_path)
+    with _PAIR_ORDER_LOCK:
+        order = _load_pair_order(job_path)
+        next_seq = max(order.values(), default=0) + 1
+        added = False
+        for p in pairs:  # 进来时已按 target 生成时间排好，新条目依次往后排
+            if p["name"] not in order:
+                order[p["name"]] = next_seq
+                next_seq += 1
+                added = True
+        if added:
+            _PAIR_ORDER_CACHE[key] = dict(order)
+            _save_pair_order(job_path, order)
+        pairs.sort(key=lambda p: (order.get(p["name"], next_seq),
+                                  p["name"].lower()))
+    return pairs
+
+
+def scan_pairs(job_path):
     """按主文件名配对 control/ 与 target/ 中的图片。
 
-    input_dir 不为空时，把输入文件夹里还没产出 control/target 的原图
-    也作为"仅原图"条目加入（control_from_input=True），生成前的图片
-    也能在左侧预览。
+    只返回已经生成 target 的对比组：control 已复制但还没出图的条目、
+    以及输入文件夹里尚未处理的原图，都不再提前出现在列表里。
 
-    shuffle=False：已生成的按时间"旧→新"，未生成的按文件名追加在后。
-    shuffle=True ：整体按固定乱序的输入顺序排列，与执行顺序一致。
+    列表顺序首次按生成时间（target 的修改时间，旧→新）确定后固定下来，
+    新生成的对比组追加到末尾；重新生成某一张只更新图片，这一组仍留在
+    原来的位置，浏览位置不会被带着跳走。
     """
     job_path = Path(job_path)
     control_dir = job_path / "control"
@@ -1312,7 +1846,7 @@ def scan_pairs(job_path, input_dir=None, shuffle=False):
             t_m = t.stat().st_mtime if t else None
         except OSError:
             continue
-        max_m = max(x for x in (c_m, t_m) if x is not None)
+        max_m = max((x for x in (c_m, t_m) if x is not None), default=0.0)
         pairs.append({
             "name": stem,
             "control_name": c.name if c else None,
@@ -1324,65 +1858,37 @@ def scan_pairs(job_path, input_dir=None, shuffle=False):
             "target_mtime": t_m,
             "max_mtime": max_m,
         })
-    # 旧 → 新排列：最新一对在列表末尾，"上一对"看更早、"下一对"看更新
-    pairs.sort(key=lambda p: p["max_mtime"])
 
-    if input_dir:
-        pending = {}
+    # 只保留已经出图的对比组；control 已复制但 target 还没写入的条目跳过，
+    # 等生成完成后再随列表刷新出现。
+    # 先按 target 生成时间排（仅在首次定序时决定先后），再套用固定的浏览顺序：
+    # 重生成只更新图片内容，不会把这一组挪到列表末尾，浏览位置保持不动。
+    pairs = [p for p in pairs if p["has_target"]]
+    pairs.sort(key=lambda p: ((p["target_mtime"] or 0.0), p["name"].lower()))
+    return _stable_pair_order(job_path, pairs)
+
+
+def pair_image_files(job, stem):
+    """列出 output/control 与 output/target 中主文件名为 stem 的图片。
+
+    删除对比组时按主文件名清理，因此同一个名字即使换过扩展名也能一起删掉。
+    control 常是指向统一原图库的硬链接/符号链接，unlink 只去掉这一条链接，
+    库里的原图不受影响。
+    """
+    files = []
+    base = Path(job)
+    for side in ("control", "target"):
+        d = base / side
+        if not d.is_dir():
+            continue
         try:
-            for p in Path(input_dir).iterdir():
-                if not p.is_file() or p.suffix.lower() not in IMAGE_EXTS:
-                    continue
-                if p.stem in cinfo or p.stem in tinfo or p.stem in pending:
-                    continue
-                try:
-                    mtime = p.stat().st_mtime
-                except OSError:
-                    continue
-                pending[p.stem] = {
-                    "name": p.stem,
-                    "control_name": p.name,
-                    "target_name": None,
-                    "has_control": True,
-                    "has_target": False,
-                    "control_from_input": True,
-                    "control_mtime": mtime,
-                    "target_mtime": None,
-                    "max_mtime": mtime,
-                }
+            for p in d.iterdir():
+                if p.suffix.lower() in IMAGE_EXTS and p.stem == stem \
+                        and (p.is_file() or p.is_symlink()):
+                    files.append(p)
         except OSError:
-            pending = {}
-        if shuffle:
-            # 按固定乱序的执行顺序排列（已生成 + 未生成混排在同一序列里）
-            order = {}
-            for i, name in enumerate(
-                    list_input_images(input_dir, shuffle=True)):
-                order.setdefault(Path(name).stem, i)
-            combined = pairs + list(pending.values())
-            combined.sort(key=lambda p: (
-                order.get(p["name"], len(order)), p["name"].lower()))
-            return combined
-        # 未处理的图片排在已生成对比之后，按文件名顺序衔接处理队列
-        pairs.extend(sorted(pending.values(),
-                            key=lambda p: p["name"].lower()))
-    return pairs
-
-
-def viewer_scan_options(job):
-    """当前查看的目录恰好是本次输出文件夹时，返回 (输入目录, 是否乱序)。"""
-    s = STORE.get()
-    out = (s.get("output_folder") or "").strip()
-    inp = (s.get("input_folder") or "").strip()
-    if not out or not inp or not os.path.isdir(inp):
-        return None, False
-    try:
-        same = (os.path.normcase(os.path.normpath(job))
-                == os.path.normcase(os.path.normpath(out)))
-    except (TypeError, ValueError):
-        same = False
-    if not same:
-        return None, False
-    return inp, bool(s.get("shuffle_order"))
+            continue
+    return files
 
 
 def safe_image_file(job, side, name):
@@ -1396,15 +1902,518 @@ def safe_image_file(job, side, name):
     return safe_file_in(Path(job) / side, name, allow_symlink=True)
 
 
+# 正在读取这个文件的进程会让删除失败：Windows 报 WinError 32/33/5，
+# 其它平台多是 EBUSY / EACCES / EAGAIN。
+_BUSY_WINERRORS = {5, 32, 33}
+_BUSY_ERRNOS = {errno.EACCES, errno.EBUSY, errno.EAGAIN}
+
+
+def is_file_busy(err):
+    """这个 OSError 是不是「文件正被别的进程读/写」。"""
+    if not isinstance(err, OSError):
+        return False
+    if getattr(err, "winerror", None) in _BUSY_WINERRORS:
+        return True
+    if err.errno in _BUSY_ERRNOS:
+        return True
+    # 有些删除封装（回收站 / 安全删除）不保留 errno，只能看文案
+    text = f"{getattr(err, 'strerror', '') or ''} {err}".lower()
+    return any(hint in text for hint in (
+        "being used", "in use", "aborted", "locked", "正在使用", "占用", "被锁定"))
+
+
+def unlink_with_retry(path, attempts=6, base_delay=0.06):
+    """删除一个文件，失败时退避重试。
+
+    浏览器刚打开一张大图、服务端还在 send_file 或生成缩略图时，Windows 上
+    这个文件是有读句柄的，立刻删除会报「另一个程序正在使用此文件」。
+    这类占用通常只持续几百毫秒，退避重试几次就过去了。
+    不按 errno 过滤：有的删除封装不保留 errno，宁多重试一会儿也不误报失败。
+    返回 (是否已不存在, 最后一次异常)；删除成功或本来就不存在都算成功。
+    """
+    delay = base_delay
+    last = None
+    for idx in range(max(1, attempts)):
+        try:
+            path.unlink()
+            return True, None
+        except FileNotFoundError:
+            return True, None
+        except OSError as e:
+            last = e
+            if idx == attempts - 1:
+                break
+            time.sleep(delay)
+            delay = min(delay * 1.7, 0.5)
+    return False, last
+
+
 # 图片 URL 自带 t=mtime，文件变化时 URL 会变，因此可以长期缓存；
 # 同一张历史图片重复浏览时浏览器直接使用缓存，不再走网络。
 IMAGE_CACHE_CONTROL = "private, max-age=604800, immutable"
 
+# 远程/慢网络下的分级投递：首次给原图，重试一次就降到 1600，之后逐级变小。
+# 3072px 的 PNG 动辄 3~6MB，走隧道时经常传到一半被掐断、再从头重传；
+# 换成 1600px 的 JPEG（约 200~350KB）基本一次就能传完。
+# 客户端也会显式带 w 参数（见 app.js 的 previewWidths），这里是兜底。
+IMAGE_RETRY_MAX_SIDE = (None, 1600, 1200, 900, 720)
 
-def send_image_file(path):
-    resp = send_file(path, conditional=True)
-    resp.headers["Cache-Control"] = IMAGE_CACHE_CONTROL
+# 远程访问时「分辨率不变、只换编码」的 JPEG 质量。生成图要按原分辨率判质量，
+# 所以不缩像素，只把 8MB 的 PNG 转成 q95 的 JPEG（约 1.2~1.6MB），
+# 肉眼几乎无差，但传输体量降 4~5 倍——慢链路下这一条最能救命。
+JPEG_REENCODE_QUALITY = 95
+# 原图小于这个体积就没必要重编码了，省一次解码
+JPEG_REENCODE_MIN_BYTES = 150 * 1024
+# 远程访问标记，写进响应头方便排查「这次到底发的是原图还是降档图」
+DELIVERY_HEADER = "X-A2R-Delivery"
+
+
+def _parse_retry_n(raw):
+    try:
+        return max(0, min(9, int(raw)))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _deliver_image(f, retry_raw="", raw_w="", allow_downscale=True):
+    """投递图片：本机原样发送；远程按需改编码 / 改尺寸。
+
+    返回 (响应, 档位像素或 None, 实际发送的文件)。
+
+    - 本机（回环 / 本机网卡）：永远发原始文件，格式和尺寸都不动。
+    - 远程 + allow_downscale=False（生成图 target）：像素尺寸不动，
+      只把 PNG 重编码成 q95 的 JPEG；这样"按原分辨率判质量"的前提不变，
+      但体积从 ~8MB 降到 ~1.3MB，慢链路才有可能传完。
+    - 远程 + allow_downscale=True（control / 输入原图）：先按显式 w 或
+      重试档位缩小，缩不了再退到"原尺寸 JPEG"。
+
+    降档 / 重编码的结果都落在缩略图缓存里，同一张只做一次。
+    """
+    if client_is_local():
+        return send_image_file(f, "orig"), None, f
+
+    max_side = None
+    if allow_downscale:
+        if raw_w:
+            try:
+                max_side = max(320, min(3072, int(raw_w)))
+            except ValueError:
+                max_side = None
+        if max_side is None and IMAGE_RETRY_MAX_SIDE:
+            idx = min(_parse_retry_n(retry_raw), len(IMAGE_RETRY_MAX_SIDE) - 1)
+            max_side = IMAGE_RETRY_MAX_SIDE[idx]
+
+    served = f
+    delivery = "orig"
+    if max_side:
+        small = _downscale_for_delivery(f, max_side)
+        if small is not None:
+            served = small
+            delivery = f"jpeg-{max_side}px"
+
+    if served is f:
+        # 不需要缩像素（target 或原图本来就不大）：只换编码
+        shrunk = _reencode_jpeg(f)
+        if shrunk is not None:
+            served = shrunk
+            delivery = f"jpeg-q{JPEG_REENCODE_QUALITY}"
+
+    return send_image_file(served, delivery), max_side, served
+
+
+def _reencode_jpeg(src, quality=JPEG_REENCODE_QUALITY):
+    """原分辨率重编码为 JPEG，返回缓存文件路径；不值得转时返回 None。
+
+    不改像素尺寸，所以生成图仍按原始分辨率呈现；只去掉 PNG 的无损体积
+    和元数据。重编码后反而更大（源本来就是高压缩 JPEG）就不转，
+    让调用方继续发原文件。
+    """
+    try:
+        st = os.stat(src)
+    except OSError:
+        return None
+    if st.st_size < JPEG_REENCODE_MIN_BYTES:
+        return None
+
+    tag = f"jpeg{quality}"
+    cache_path = _thumbnail_cache_path(src, tag)
+    if cache_path is None:
+        return None
+    try:
+        if cache_path.is_file() and cache_path.stat().st_size > 0:
+            _touch_thumb_cache(cache_path)
+            if cache_path.stat().st_size < st.st_size:
+                return cache_path
+            return None
+    except OSError:
+        pass
+
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return None
+
+    with _THUMB_GEN_SLOTS:
+        try:
+            if cache_path.is_file() and cache_path.stat().st_size > 0:
+                _touch_thumb_cache(cache_path)
+                if cache_path.stat().st_size < st.st_size:
+                    return cache_path
+                return None
+        except OSError:
+            pass
+        tmp = None
+        try:
+            THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            with Image.open(str(src)) as im:
+                im = ImageOps.exif_transpose(im)
+                if im.mode in ("RGBA", "LA") or (
+                        im.mode == "P" and "transparency" in im.info):
+                    rgba = im.convert("RGBA")
+                    bg = Image.new("RGB", rgba.size, (7, 11, 16))
+                    bg.paste(rgba, mask=rgba.getchannel("A"))
+                    im = bg
+                else:
+                    im = im.convert("RGB")
+                fd, tmp = tempfile.mkstemp(
+                    prefix=".thumb-", suffix=".jpg",
+                    dir=str(THUMB_CACHE_DIR))
+                with os.fdopen(fd, "wb") as fh:
+                    # subsampling=2（4:2:0）对照片类生成图肉眼无差，体积再省三成
+                    im.save(fh, "JPEG", quality=quality, optimize=True,
+                            subsampling=2)
+            if os.path.getsize(tmp) >= st.st_size:
+                # 转完更大就没意义，直接放弃
+                os.unlink(tmp)
+                tmp = None
+                return None
+            os.replace(tmp, cache_path)
+            tmp = None
+            return cache_path
+        except Exception:
+            return None
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
+
+
+def _downscale_for_delivery(src, max_side):
+    """按需生成不超过 max_side 的 JPEG（复用缩略图缓存）。
+
+    原图本身就不大于 max_side 时返回 None，让调用方直接发原图，
+    避免无谓的重编码损失。
+    """
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        with Image.open(str(src)) as im:
+            width, height = im.size
+    except Exception:
+        return None
+    if max(width, height) <= max_side:
+        return None
+    return _build_thumbnail(src, max_side)
+
+
+# 有些 Python 的 mimetypes 表里 webp 是空的，这里补一份兜底
+_FALLBACK_MIME = {
+    ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
+    ".webp": "image/webp", ".bmp": "image/bmp", ".gif": "image/gif",
+}
+
+
+def _image_mimetype(path):
+    mime = mimetypes.guess_type(str(path))[0] or ""
+    if mime.startswith("image/"):
+        return mime
+    return _FALLBACK_MIME.get(Path(path).suffix.lower(), "application/octet-stream")
+
+
+# 单张图超过这个体积才走流式发送（避免单张超大图把内存吃掉）
+INLINE_IMAGE_LIMIT = 64 * 1024 * 1024
+
+
+def send_image_file(path, delivery=None):
+    """发送图片。
+
+    绝大多数图先整个读进内存再响应：`send_file` 会在**整个响应周期**持有
+    文件句柄，浏览器慢慢收图（或并发请求多）时文件一直处于「被占用」状态，
+    用户紧接着点删除就会失败。读进内存只持有几十毫秒，删除基本不会撞上。
+    超大文件仍走流式，避免内存被单张图吃满。
+    """
+    p = Path(path)
+    headers = {"Cache-Control": IMAGE_CACHE_CONTROL}
+    if delivery:
+        headers[DELIVERY_HEADER] = delivery
+    try:
+        size = p.stat().st_size
+    except OSError:
+        size = 0
+    if size > INLINE_IMAGE_LIMIT:
+        resp = send_file(p, conditional=True)
+        resp.headers.update(headers)
+        return resp
+    try:
+        data = p.read_bytes()
+        st = p.stat()
+    except OSError:
+        return make_response("Not Found", 404)
+    resp = make_response(data)
+    resp.mimetype = _image_mimetype(p)
+    resp.headers.update(headers)
+    resp.set_etag(f"{st.st_mtime_ns:x}-{len(data):x}")
+    resp.make_conditional(request)
     return resp
+
+
+# 对比组抽屉的缩略图缓存。首屏只请求几个 192px 小图，避免一次拉取
+# 大量 3072px 原图/生成图；缓存按“路径 + 修改时间 + 尺寸”寻址，
+# 重新生成后 mtime 变化会自动生成新的缩略图。
+#
+# 放在项目侧 .cache/thumbs 而不是系统临时目录：Temp 会被磁盘清理 /
+# 存储感知清空，那样每次重启都得把已经生成过的缩略图重做一遍。
+_PROJECT_ROOT = Path(__file__).resolve().parents[2]
+_LEGACY_THUMB_CACHE = Path(tempfile.gettempdir()) / "a2r_webui_thumbs"
+THUMB_CACHE_DIR = Path(os.environ.get("ANIME2REAL_THUMB_CACHE")
+                       or (_PROJECT_ROOT / ".cache" / "thumbs"))
+THUMB_MAX_SIDE = 512
+
+# 对比组在列表里的浏览顺序：首次出现时定序，之后固定不变。
+# 重新生成只更新图片内容，不会再让这一组跑到列表末尾——
+# 否则用户的浏览位置会被带着跳走，想接着看下一张还得重新找回去。
+PAIR_ORDER_DIR = Path(os.environ.get("ANIME2REAL_PAIR_ORDER")
+                      or (_PROJECT_ROOT / ".cache" / "pair_order"))
+# 可重入锁：读顺序时会在锁内再调一次读取函数，写盘也要和读-改-写串行
+_PAIR_ORDER_LOCK = threading.RLock()
+_PAIR_ORDER_CACHE = {}   # sha1(job 路径) -> {名字: 序号}
+
+
+def _thumb_cache_ttl_seconds():
+    """缩略图保留时长，默认 7 天；<=0 表示不按时间清理。"""
+    raw = (os.environ.get("ANIME2REAL_THUMB_TTL_DAYS") or "").strip()
+    try:
+        days = float(raw) if raw else 7.0
+    except ValueError:
+        days = 7.0
+    return max(0.0, days) * 86400.0
+
+
+THUMB_CACHE_TTL = _thumb_cache_ttl_seconds()
+
+
+def _default_thumb_workers():
+    """并发解码路数：默认取本机逻辑核数的一半。
+
+    3072px 原图解码 + LANCZOS 缩放基本全在 C 层跑（PIL 会释放 GIL），
+    实测在 24 核机器上 1/4/12 路吞吐分别约 6/24/41 张每秒，
+    接近线性扩展，所以按核数分而不是写死 4 路。
+    """
+    try:
+        cores = os.cpu_count() or 4
+    except Exception:
+        cores = 4
+    return max(2, min(32, cores // 2))
+
+
+def _thumb_workers_setting():
+    """允许用环境变量 ANIME2REAL_THUMB_WORKERS 覆盖（1~64）。"""
+    raw = (os.environ.get("ANIME2REAL_THUMB_WORKERS") or "").strip()
+    if raw:
+        try:
+            return max(1, min(64, int(raw)))
+        except ValueError:
+            pass
+    return _default_thumb_workers()
+
+
+_THUMB_GEN_SLOTS = threading.BoundedSemaphore(_thumb_workers_setting())
+
+
+def _touch_thumb_cache(path):
+    """命中时刷新 mtime，让清理按「最近使用」而不是「生成时间」算。
+
+    浏览器对图片有 7 天强缓存，实际请求很少，所以这里只在超过 1 小时
+    才真的写一次 utime，避免每次请求都落一次元数据写。
+    """
+    try:
+        if time.time() - path.stat().st_mtime > 3600:
+            os.utime(path, None)
+    except OSError:
+        pass
+
+
+def _migrate_legacy_thumb_cache():
+    """把旧版本存在系统临时目录里的缩略图搬到项目侧，避免重新生成。"""
+    try:
+        if _LEGACY_THUMB_CACHE.resolve() == THUMB_CACHE_DIR.resolve():
+            return 0
+        if not _LEGACY_THUMB_CACHE.is_dir():
+            return 0
+        legacy = list(_LEGACY_THUMB_CACHE.glob("*.jpg"))
+        if not legacy:
+            return 0
+        THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+        moved = 0
+        for src in legacy:
+            dst = THUMB_CACHE_DIR / src.name
+            if dst.exists():
+                continue  # 键相同即内容相同，直接丢掉旧副本
+            try:
+                os.replace(src, dst)  # 同盘是原子重命名
+            except OSError:
+                try:
+                    shutil.copy2(src, dst)
+                    os.unlink(src)
+                except OSError:
+                    continue
+            moved += 1
+        return moved
+    except Exception:
+        return 0
+
+
+def _prune_thumb_cache(max_age=None, now=None):
+    """删除超过保留期没再用过的缩略图，以及写入失败留下的临时文件。
+
+    返回 (删除个数, 释放字节数)。默认按 THUMB_CACHE_TTL（7 天）判定。
+    """
+    max_age = THUMB_CACHE_TTL if max_age is None else max_age
+    now = time.time() if now is None else now
+    removed = 0
+    freed = 0
+    try:
+        if not THUMB_CACHE_DIR.is_dir():
+            return 0, 0
+        entries = list(THUMB_CACHE_DIR.iterdir())
+    except OSError:
+        return 0, 0
+    for p in entries:
+        try:
+            if not p.is_file():
+                continue
+            if p.name.startswith(".thumb-"):
+                limit = 3600.0        # 崩溃残留的临时文件，给 1 小时宽限
+            elif p.suffix.lower() == ".jpg":
+                if max_age <= 0:
+                    continue          # 关闭清理
+                limit = max_age
+            else:
+                continue
+            st = p.stat()
+            if now - st.st_mtime <= limit:
+                continue
+            size = st.st_size
+            p.unlink()
+            removed += 1
+            freed += size
+        except OSError:
+            continue
+    return removed, freed
+
+
+_thumb_janitor_lock = threading.Lock()
+_thumb_janitor_started = False
+
+
+def start_thumb_cache_janitor(interval=6 * 3600):
+    """后台线程定期清理过期缩略图（daemon，不影响进程退出）。"""
+    global _thumb_janitor_started
+    with _thumb_janitor_lock:
+        if _thumb_janitor_started:
+            return False
+        _thumb_janitor_started = True
+
+    def loop():
+        while True:
+            time.sleep(interval)
+            try:
+                removed, freed = _prune_thumb_cache()
+                if removed:
+                    _console_write(
+                        f"🧹 缩略图缓存清理：{removed} 个过期文件"
+                        f"，释放 {freed / 1048576:.1f} MB")
+            except Exception:
+                pass
+
+    threading.Thread(target=loop, daemon=True, name="thumb-cache-janitor").start()
+    return True
+
+
+def _thumbnail_cache_path(src, max_side):
+    try:
+        st = os.stat(src)
+    except OSError:
+        return None
+    key = hashlib.sha256(
+        f"{os.path.normcase(os.path.abspath(str(src)))}|"
+        f"{st.st_mtime_ns}|{st.st_size}|{max_side}".encode("utf-8")
+    ).hexdigest()
+    return THUMB_CACHE_DIR / f"{key}.jpg"
+
+
+def _build_thumbnail(src, max_side):
+    """生成（或复用）缩略图，返回缓存文件路径；不可用时返回 None。"""
+    cache_path = _thumbnail_cache_path(src, max_side)
+    if cache_path is None:
+        return None
+    try:
+        if cache_path.is_file() and cache_path.stat().st_size > 0:
+            _touch_thumb_cache(cache_path)   # 命中即记为「最近使用过」
+            return cache_path
+    except OSError:
+        pass
+    try:
+        from PIL import Image, ImageOps
+    except ImportError:
+        return None
+
+    # 限制并发解码：滚动时浏览器会同时请求多个缩略图
+    with _THUMB_GEN_SLOTS:
+        try:
+            if cache_path.is_file() and cache_path.stat().st_size > 0:
+                _touch_thumb_cache(cache_path)
+                return cache_path
+        except OSError:
+            pass
+        tmp = None
+        try:
+            THUMB_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            with Image.open(str(src)) as im:
+                try:
+                    im.draft("RGB", (max_side * 2, max_side * 2))
+                except Exception:
+                    pass
+                im = ImageOps.exif_transpose(im)
+                if im.mode in ("RGBA", "LA") or (
+                        im.mode == "P" and "transparency" in im.info):
+                    rgba = im.convert("RGBA")
+                    bg = Image.new("RGB", rgba.size, (7, 11, 16))
+                    bg.paste(rgba, mask=rgba.getchannel("A"))
+                    im = bg
+                else:
+                    im = im.convert("RGB")
+                im.thumbnail((max_side, max_side), Image.LANCZOS)
+                fd, tmp = tempfile.mkstemp(
+                    prefix=".thumb-", suffix=".jpg",
+                    dir=str(THUMB_CACHE_DIR))
+                with os.fdopen(fd, "wb") as f:
+                    im.save(f, "JPEG", quality=82, optimize=True)
+            os.replace(tmp, cache_path)
+            tmp = None
+            return cache_path
+        except Exception:
+            return None
+        finally:
+            if tmp:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
 
 
 # ============================================================
@@ -1607,13 +2616,9 @@ def api_config():
     checkpoints, ckpt_warning = scan_checkpoint_models(
         force=reload_requested)
 
-    # 远程访问只暴露当前输出目录用于实时预览，不返回历史浏览记录
+    # 远程与本机共用同一份对比浏览设置：远程也能浏览对比组与历史任务目录
     local_client = client_is_local()
     viewer = resolve_viewer_settings()
-    if not local_client:
-        auto = detect_output_folder()
-        viewer = {"root": auto, "job": auto, "manual": False,
-                  "detected": auto, "extras": []}
 
     return jsonify(
         ok=True,
@@ -1797,6 +2802,49 @@ def api_semi():
     return jsonify(ok=ok, error=error)
 
 
+@app.route("/api/requeue", methods=["POST"])
+def api_requeue():
+    """把当前浏览的对比组原图加入插队重生成队列。"""
+    data = _json_body()
+    if data is None:
+        return jsonify(ok=False, error="需要 JSON 请求"), 415
+
+    # 同步界面刚改过的生成参数，避免防抖保存尚未落盘时用旧提示词
+    settings = data.get("settings")
+    if isinstance(settings, dict):
+        keys = set(RUNNING_EDITABLE) if RUNNER.running else set(SETTINGS_KEYS)
+        patch = {k: v for k, v in settings.items() if k in keys}
+        if patch:
+            try:
+                STORE.update(patch, save=True)
+            except OSError as e:
+                return jsonify(ok=False, error=f"保存参数失败：{e}")
+
+    ok, error, info = RUNNER.enqueue_regenerate(
+        data.get("job", ""),
+        data.get("name", ""),
+        data.get("control_name", ""),
+        from_input=bool(data.get("from_input")),
+    )
+    return jsonify(ok=ok, error=error, **info)
+
+
+@app.route("/api/requeue/remove", methods=["POST"])
+def api_requeue_remove():
+    data = _json_body()
+    if data is None:
+        return jsonify(ok=False, error="需要 JSON 请求"), 415
+    ok, error = RUNNER.remove_priority(data.get("id"))
+    return jsonify(ok=ok, error=error)
+
+
+@app.route("/api/requeue/clear", methods=["POST"])
+def api_requeue_clear():
+    if _json_body() is None:
+        return jsonify(ok=False, error="需要 JSON 请求"), 415
+    return jsonify(ok=True, removed=RUNNER.clear_priority())
+
+
 @app.route("/api/status")
 def api_status():
     return jsonify(RUNNER.snapshot(request.args.get("since", 0)))
@@ -1825,16 +2873,52 @@ def api_comfy_status():
 @app.route("/api/input-image")
 def api_input_image():
     name = request.args.get("name", "")
-    retry = (request.args.get("retry", "") or "").strip()
+    retry_raw = (request.args.get("retry", "") or "").strip()
     folder = STORE.get().get("input_folder", "")
     f = safe_file_in(folder, name)
     if f is None:
-        tag = f"重试 {retry}" if retry else "首次"
+        tag = f"重试 {_parse_retry_n(retry_raw)}" if retry_raw else "首次"
         _console_write(f"⚠ 原图请求失败：input/{name}（{tag}）")
         return "Not Found", 404
-    if retry:
-        _console_write(f"✅ 原图重试成功：input/{name}（重试 {retry}）")
-    return send_image_file(f)
+    resp, max_side, served = _deliver_image(
+        f, retry_raw, (request.args.get("w", "") or "").strip())
+    if retry_raw:
+        if served is f:
+            note = ""
+        elif max_side:
+            note = f"，降到 {max_side}px"
+        else:
+            note = "，原分辨率转 JPEG"
+        _console_write(f"✅ 原图重试成功：input/{name}（重试 {_parse_retry_n(retry_raw)}{note}）")
+    return resp
+
+
+@app.route("/api/thumb")
+def api_thumb():
+    """对比组列表用的小缩略图（Pillow 不可用时退回原图）。"""
+    job = request.args.get("job", "")
+    side = request.args.get("side", "")
+    name = request.args.get("name", "")
+    from_input = request.args.get("input") == "1"
+    try:
+        max_side = int(request.args.get("w", 256))
+    except (TypeError, ValueError):
+        max_side = 256
+    max_side = min(THUMB_MAX_SIDE, max(64, max_side))
+
+    if from_input:
+        folder = STORE.get().get("input_folder", "")
+        f = safe_file_in(folder, name)
+    else:
+        f = safe_image_file(job, side, name)
+    if f is None:
+        return "Not Found", 404
+
+    thumb = _build_thumbnail(f, max_side)
+    if thumb is None:
+        # 没有 Pillow 或图片解码失败时退回原图，列表功能不受影响
+        return send_image_file(f)
+    return send_image_file(thumb)
 
 
 # ============================================================
@@ -1848,9 +2932,6 @@ def api_settings():
 
 @app.route("/api/save", methods=["POST"])
 def api_save():
-    if not client_is_local():
-        return jsonify(ok=False, local_client=False,
-                       error="远程访问模式不能修改对比浏览设置"), 403
     data = _json_body()
     if data is None:
         return jsonify(ok=False, error="需要 JSON 请求"), 415
@@ -1965,9 +3046,6 @@ def api_dirs():
 
 @app.route("/api/jobs")
 def api_jobs():
-    if not client_is_local():
-        return jsonify(ok=False, local_client=False,
-                       error="远程访问模式不支持浏览历史目录"), 403
     root = request.args.get("root", "")
     rp = Path(root)
     jobs = []
@@ -1998,13 +3076,13 @@ def api_state():
     job = request.args.get("job", "")
     view = request.args.get("view", "")
     local_client = client_is_local()
-    if not local_client:
-        # 远程只允许查看当前输出目录的最新一张，忽略历史目录与指定 pair
-        job = detect_output_folder()
-        root = job
-        view = ""
-        if not job:
-            return jsonify(ok=True, local_client=False, root="", job="",
+    if not job and not root:
+        # 首次进入（尤其是远程）时还没有浏览设置：回填自动识别的输出目录
+        auto = detect_output_folder()
+        if auto:
+            job = root = auto
+        else:
+            return jsonify(ok=True, local_client=local_client, root="", job="",
                            exists=False, count=0, latest=None,
                            view_pair=None)
     jp = Path(job) if job else Path(root)
@@ -2012,14 +3090,12 @@ def api_state():
         return jsonify(ok=True, local_client=local_client, root=root,
                        job=job, exists=False, count=0, latest=None,
                        view_pair=None)
-    input_dir, shuffle = viewer_scan_options(job or root)
-    pairs = scan_pairs(jp, input_dir=input_dir, shuffle=shuffle)
-    # 跟随最新取生成时间最晚的一张；一张都没生成时退回第一条待处理原图
-    generated = [p for p in pairs if p["has_target"]]
-    latest = (max(generated, key=lambda p: p["max_mtime"])
-              if generated else (pairs[0] if pairs else None))
-    # 当前正在查看的那一对的最新状态：还没生成 target 的待处理条目
-    # 生成完成后，前端不用翻页就能原地刷新
+    pairs = scan_pairs(jp)
+    # 跟随最新取生成时间最晚的一张；列表里都是已生成的
+    latest = (max(pairs, key=lambda p: p["target_mtime"] or p["max_mtime"])
+              if pairs else None)
+    # 当前正在查看的那一对的最新状态：被重新生成或被删除后，
+    # 前端不用翻页就能原地刷新
     view_pair = (next((p for p in pairs if p["name"] == view), None)
                  if view else None)
     return jsonify(ok=True, local_client=local_client, root=root, job=job,
@@ -2029,17 +3105,67 @@ def api_state():
 
 @app.route("/api/pairs")
 def api_pairs():
-    if not client_is_local():
-        return jsonify(ok=False, local_client=False, pairs=[],
-                       error="远程访问模式不支持浏览对比组"), 403
     job = request.args.get("job", "")
     jp = Path(job)
     if not jp.is_dir():
         return jsonify(ok=True, job=job, pairs=[])
-    input_dir, shuffle = viewer_scan_options(job)
-    return jsonify(ok=True, job=job,
-                   pairs=scan_pairs(jp, input_dir=input_dir,
-                                    shuffle=shuffle))
+    return jsonify(ok=True, job=job, pairs=scan_pairs(jp))
+
+
+@app.route("/api/pair/delete", methods=["POST"])
+def api_pair_delete():
+    """真正删除一组对比图：output/control 与 output/target 里同名的图片。
+
+    只动这两个目录里的图片文件（以及指向它们的待执行项）：
+    输入文件夹、统一原图库和生成逻辑都不受影响。control 若是硬链接或
+    符号链接，unlink 只去掉这条链接，库里的原图仍在。
+    这一对正在生成时拒绝删除，避免刚删完又被写回来。
+    """
+    data = _json_body()
+    if data is None:
+        return jsonify(ok=False, error="需要 JSON 请求"), 415
+    job = str(data.get("job") or "").strip()
+    raw = str(data.get("name") or "").strip()
+    if not raw or raw != os.path.basename(raw) or ".." in raw:
+        return jsonify(ok=False, error="参数无效")
+    stem = Path(raw).stem
+    if not job or not stem:
+        return jsonify(ok=False, error="参数无效")
+    jp = Path(job)
+    if not jp.is_dir():
+        return jsonify(ok=False, error="对比图目录不存在")
+    if RUNNER.pair_busy(jp, stem):
+        return jsonify(ok=False, error="这一对正在生成，稍后再删除")
+    files = pair_image_files(jp, stem)
+    if not files:
+        return jsonify(ok=False, error="这一对已经没有图片文件")
+
+    deleted, failed = [], []
+    busy = False
+    for f in files:
+        gone, err = unlink_with_retry(f)
+        if gone:
+            deleted.append(f"{f.parent.name}/{f.name}")
+            continue
+        still_busy = is_file_busy(err)
+        busy = busy or still_busy
+        reason = "正在被读取" if still_busy else (
+            getattr(err, "strerror", None) or str(err))
+        failed.append(f"{f.parent.name}/{f.name}（{reason}）")
+    dropped = RUNNER.drop_priority_for(jp, stem)
+    message = f"已删除「{stem}」的 {len(deleted)} 个文件"
+    if dropped:
+        message += f"，并从待执行移除 {dropped} 项"
+    error = ""
+    if failed:
+        message += f"；{len(failed)} 个删除失败"
+        # 占用是瞬时的：给一句能指导用户的话，而不是把 WinError 原样甩出来
+        error = ("图片正被读取（刚打开的大图或缩略图还没读完），稍后再删一次即可"
+                 if busy else "；".join(failed))
+    _console_write(f"🗑 {message}：{jp}")
+    return jsonify(ok=not failed, deleted=deleted, failed=failed,
+                   dropped=dropped, count=len(deleted), busy=busy,
+                   error=error)
 
 
 @app.route("/api/image")
@@ -2047,22 +3173,26 @@ def api_image():
     job = request.args.get("job", "")
     side = request.args.get("side", "")
     name = request.args.get("name", "")
-    retry = (request.args.get("retry", "") or "").strip()
-    tag = f"重试 {retry}" if retry else "首次"
-    if not client_is_local():
-        # 远程仅允许读取当前输出目录内的图片，避免从历史目录拉取图片流量
-        allowed = detect_output_folder()
-        if not allowed or not _same_path(job, allowed):
-            if retry:
-                _console_write(f"⚠ 远程图片重试被拒绝：{side}/{name}（{tag}）")
-            return "Forbidden", 403
+    retry_raw = (request.args.get("retry", "") or "").strip()
+    tag = f"重试 {_parse_retry_n(retry_raw)}" if retry_raw else "首次"
     f = safe_image_file(job, side, name)
     if f is None:
         _console_write(f"⚠ 图片请求失败：{side}/{name}（{tag}）")
         return "Not Found", 404
-    if retry:
-        _console_write(f"✅ 图片重试成功：{side}/{name}（{tag}）")
-    return send_image_file(f)
+
+    # 生成图（target）始终发原图，按原分辨率判质量；control 才按 w / 重试次数降档
+    resp, max_side, served = _deliver_image(
+        f, retry_raw, (request.args.get("w", "") or "").strip(),
+        allow_downscale=(side == "control"))
+    if retry_raw:
+        if served is f:
+            note = ""
+        elif max_side:
+            note = f"，降到 {max_side}px"
+        else:
+            note = "，原分辨率转 JPEG"
+        _console_write(f"✅ 图片重试成功：{side}/{name}（{tag}{note}）")
+    return resp
 
 
 # ============================================================
@@ -2101,6 +3231,12 @@ def main():
     if not args.http_log:
         logging.getLogger("werkzeug").setLevel(logging.WARNING)
 
+    # 缩略图缓存：把旧版本留在系统临时目录的缓存搬到项目侧，清掉过期文件，
+    # 之后每 6 小时自动清理一次（默认保留 7 天，可用环境变量调整）。
+    moved = _migrate_legacy_thumb_cache()
+    pruned, freed = _prune_thumb_cache()
+    start_thumb_cache_janitor()
+
     ips = get_lan_ips()
     print("=" * 60)
     print("批量动漫转写实 · 网页版控制台已启动")
@@ -2112,6 +3248,13 @@ def main():
     print(f"ComfyUI:    http://{args.comfy}")
     print(f"参数状态:   {STATE_FILE}")
     print(f"提示词预设: {PRESETS_FILE}")
+    ttl_note = (f"保留 {THUMB_CACHE_TTL / 86400:.0f} 天"
+                if THUMB_CACHE_TTL > 0 else "不按时间清理")
+    print(f"缩略图缓存: {THUMB_CACHE_DIR}（{_THUMB_GEN_SLOTS._value} 路并发解码，{ttl_note}）")
+    if moved:
+        print(f"           已从系统临时目录迁移 {moved} 个旧缩略图")
+    if pruned:
+        print(f"           已清理 {pruned} 个过期缩略图，释放 {freed / 1048576:.1f} MB")
     print("日志输出到本窗口；按 Ctrl+C 或直接关闭窗口即可停止服务")
     print("(HTTP 轮询日志默认关闭，需要时加 --http-log)")
     print("(如无法访问,请检查 Windows 防火墙是否放行 Python)")

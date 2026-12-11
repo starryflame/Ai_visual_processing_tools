@@ -7,8 +7,8 @@
 const $ = (id) => document.getElementById(id);
 
 // 用于确认浏览器实际加载到的是哪一版前端（排查缓存问题）
-const A2R_BUILD = "2026-12-06-retry-3";
-console.info(`[漫转写实] 前端已加载 ${A2R_BUILD} · 图片自动重试已启用`);
+const A2R_BUILD = "2026-12-11-order-mode-18";
+console.info(`[漫转写实] 前端已加载 ${A2R_BUILD} · 勾选框只切换列表顺序，仅刷新按钮跳最新`);
 
 const state = {
   config: null,
@@ -18,11 +18,15 @@ const state = {
   jobs: [],
   pairState: null,
   pairs: null,
+  // 服务端给的原始顺序（固定/哈希浏览顺序），切换排序模式时据此重排
+  pairsRaw: null,
   pairsJob: null,
   pairsAt: 0,
   viewing: null,
   lastPairKey: "",
-  follow: true,
+  // true = 按生成时间排序，false = 服务端固定（哈希）顺序。
+  // 只影响列表口径，不会自动跟随/跳到最新。
+  timeOrder: true,
   autoResumeBusy: false,
   phase: "idle",
   prevPhase: "idle",
@@ -50,6 +54,17 @@ const state = {
   genAvg: null,
   genElapsedBase: null,
   genTickBase: 0,
+  priority: [],
+  priorityActive: null,
+  prioritySig: "",
+  requeuePending: false,
+  pairListSig: "",
+  // 删除确认弹窗：待删的对比组 + 弹窗前的焦点（关闭后还原）
+  delAsk: null,
+  delFocus: null,
+  // 重生成确认弹窗：待重新生成的对比组 + 弹窗前的焦点
+  reqAsk: null,
+  reqFocus: null,
 };
 
 const PHASE_LABEL = {
@@ -98,11 +113,32 @@ function fmtDur(ms) {
   return `${h}:${String(m % 60).padStart(2, "0")}:${String(r).padStart(2, "0")}`;
 }
 
-function imgURL(job, side, name, mtime) {
+function imgURL(job, side, name, mtime, w) {
   return "/api/image?job=" + encodeURIComponent(job || "")
     + "&side=" + encodeURIComponent(side)
     + "&name=" + encodeURIComponent(name || "")
-    + "&t=" + Math.round(Number(mtime) || 0);
+    + "&t=" + Math.round(Number(mtime) || 0)
+    + (w ? "&w=" + w : "");
+}
+
+/** 给 URL 追加查询参数（只用于内部地址，不处理 hash） */
+function withParams(url, params) {
+  const sep = url.includes("?") ? "&" : "?";
+  return url + sep + Object.entries(params)
+    .map(([k, v]) => `${k}=${encodeURIComponent(v)}`)
+    .join("&");
+}
+
+/**
+ * 预览图的分级尺寸：第 0 次尝试用最清晰的一档，之后每次重试降一档。
+ * 只用于 control（原图）侧——生成图 target 一律发原图，要按原分辨率看质量。
+ * 远程（手机、外网隧道）从 1600px 的 JPEG 起步，几百 KB 就能出画面，
+ * 不会出现"传一半被掐断、再从头重传"。
+ * 本机返回 null：本机走回环/千兆，服务端也只会原样发送，不带 w 参数。
+ */
+function previewWidths(side) {
+  if (side !== "control") return null;
+  return state.localClient ? null : [1600, 1200, 900, 720, 640];
 }
 
 function inputImgURL(name, mtime) {
@@ -110,23 +146,87 @@ function inputImgURL(name, mtime) {
     + "&t=" + Math.round(Number(mtime) || 0);
 }
 
+// 对比组抽屉专用缩略图：192px 小图 + mtime 缓存，滚动时按需加载
+function thumbURL(job, side, name, mtime, w = 192) {
+  return "/api/thumb?job=" + encodeURIComponent(job || "")
+    + "&side=" + encodeURIComponent(side)
+    + "&name=" + encodeURIComponent(name || "")
+    + "&t=" + Math.round(Number(mtime) || 0)
+    + "&w=" + w;
+}
+
 /* ---------------- 图片加载与自动重试 ---------------- */
 
 const IMG_RETRY_DELAYS = [800, 1800, 4000, 8000];
 // 图片请求可能挂起而不触发 error（例如文件还在写入/连接卡住），超时按失败处理
 const IMG_LOAD_TIMEOUT = 12000;
+// 生成图永远是原图（单张 5~8MB 的 PNG），慢链路需要更长时间才传得完；
+// 用 12 秒卡会把"其实还在传"的连接直接掐断、再从零重来，反而更慢。
+const IMG_LOAD_TIMEOUT_TARGET = 30000;
+// 远程流式下载：只要还在持续收到字节就不算超时，连续这么久一个字节都没有
+// 才判定连接已死。慢链路下这是"能把一张图传完"的关键——总时长一刀切
+// 无论设多长都会误杀，而空闲时长能准确区分"在慢慢传"和"真的断了"。
+const IMG_STREAM_IDLE = 15000;
+const IMG_STREAM_IDLE_TARGET = 20000;
+
+function fmtBytes(n) {
+  const v = Number(n) || 0;
+  if (v < 1024) return `${v} B`;
+  if (v < 1048576) return `${(v / 1024).toFixed(v < 102400 ? 1 : 0)} KB`;
+  return `${(v / 1048576).toFixed(2)} MB`;
+}
+
+/** 掐掉这张图上还挂着的流式连接 */
+function abortImageFetch(img) {
+  if (!img || !img._abort) return;
+  const ctrl = img._abort;
+  img._abort = null;
+  try { ctrl.abort(); } catch (e) { /* ignore */ }
+}
+
+/** 远程慢链路的下载进度胶囊，浮在图片上，不占布局、不挡操作 */
+function showDlBadge(img, text) {
+  const wrap = img && img.parentElement;
+  if (!wrap) return;
+  let el = wrap.querySelector(".dl-badge");
+  if (!el) {
+    el = document.createElement("span");
+    el.className = "dl-badge";
+    wrap.appendChild(el);
+  }
+  el.textContent = text;
+}
+
+function hideDlBadge(img) {
+  const wrap = img && img.parentElement;
+  const el = wrap && wrap.querySelector(".dl-badge");
+  if (el) el.remove();
+}
 
 /**
  * 加载图片，失败后按退避间隔自动重试。
- * opts: { onLoad, onRetry(attempt, max), onFail }
+ * opts: { onLoad, onRetry(attempt, max), onFail, onProgress(pct, got, total),
+ *         widths, timeout, stream, idleTimeout }
+ * widths: 每一档尝试用的 max_side（null 表示原图），重试时逐级变小，
+ *         慢速链路下先拿到小图总比一直转圈强。
+ * timeout: 单次尝试的总超时毫秒数（非流式路径生效）。
+ * stream: true 走 fetch 流式下载，只按「多久没有新字节」判死，
+ *         并能回调已下载字节数；远程访问用这条路径。
  */
 function loadImage(img, url, opts = {}) {
   if (!img || !url) return;
+  // 换地址 / 重新加载前，先掐掉上一次可能还在传的连接，避免重复占带宽
+  abortImageFetch(img);
   img._load = { url, opts };
   // 开始加载不同的地址后，之前那张图的"已加载"标记立即失效，
   // 避免加载失败恢复时误以为旧图就是当前地址而跳过重载
   if (img._loadBase && img._loadBase !== url) img._loadedBase = "";
   img._loadBase = url;
+  const timeoutMs = Number(opts.timeout) > 0 ? Number(opts.timeout) : IMG_LOAD_TIMEOUT;
+  const stream = !!opts.stream;
+  const idleMs = Number(opts.idleTimeout) > 0 ? Number(opts.idleTimeout) : IMG_STREAM_IDLE;
+  // 看门狗阈值跟着走，否则大图还没传完就被"卡住自动恢复"打断重来
+  img._stallAfterMs = (stream ? idleMs : timeoutMs) * 2;
   const token = (img._loadToken || 0) + 1;
   img._loadToken = token;
   clearTimeout(img._retryTimer);
@@ -135,8 +235,16 @@ function loadImage(img, url, opts = {}) {
   img._loadTimer = null;
   img._loadFirstAt = performance.now();
   let attempt = 0;
-  let failHandled = false; // 同一次请求的 error 与超时只处理一次
+  let failHandled = false; // 同一次请求的 error / 超时 / 空闲中断只处理一次
+  let logicalSrc = "";     // 这次请求的真实 URL（流式时 img.src 会是 blob:）
   const stale = () => img._loadToken !== token;
+
+  const widthFor = (n) => {
+    const widths = opts.widths;
+    if (!widths || !widths.length) return null;
+    const w = widths[Math.min(n, widths.length - 1)];
+    return w || null;
+  };
 
   const clearLoadTimer = () => {
     clearTimeout(img._loadTimer);
@@ -147,6 +255,7 @@ function loadImage(img, url, opts = {}) {
     if (stale() || failHandled) return;
     failHandled = true;
     clearLoadTimer();
+    hideDlBadge(img);
     if (attempt < IMG_RETRY_DELAYS.length) {
       const delay = IMG_RETRY_DELAYS[attempt];
       attempt += 1;
@@ -155,29 +264,150 @@ function loadImage(img, url, opts = {}) {
       if (opts.onRetry) opts.onRetry(attempt, IMG_RETRY_DELAYS.length);
     } else {
       img.dataset.loadFailed = "1";
+      img._partial = null;          // 彻底放弃，别把半截数据留在内存里
       console.warn(`[图片重试] ${img.id || img.alt || "image"} 多次重试仍失败，等待自动刷新`, url);
       if (opts.onFail) opts.onFail();
     }
+  };
+
+  /** 流式下载到 Blob 再交给 img：可以边下边显示字节数，且不会被总时长误杀 */
+  const streamToBlob = (target, w) => {
+    const ctrl = new AbortController();
+    img._abort = ctrl;
+    // 同一张图确认失败后重试时，用 Range 接着上次已收到的字节续传。
+    // 慢链路最怕"传到 90% 被掐断又从 0 开始"，续传把这段损失直接抹掉。
+    const key = `${url}|${w || ""}`;
+    let partial = (img._partial && img._partial.key === key)
+      ? img._partial
+      : { key, chunks: [], got: 0 };
+    img._partial = partial;
+    const resumeAt = partial.got;
+    let idleTimer = null;
+    const armIdle = () => {
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        console.warn(`[图片下载] ${idleMs}ms 没有收到新数据，判定连接已断`, target);
+        try { ctrl.abort(); } catch (e) { /* ignore */ }
+        failed();
+      }, idleMs);
+    };
+    armIdle();
+
+    const finish = (blob) => {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+      if (stale()) return;
+      img._partial = null;
+      let href = "";
+      try { href = URL.createObjectURL(blob); } catch (e) { href = ""; }
+      if (!href) { failed(); return; }
+      const prev = img._objectURL;
+      img._objectURL = href;
+      img.src = href;
+      // 旧 blob 先留着（img 可能还在显示它），几秒后再回收
+      if (prev && prev !== href) {
+        setTimeout(() => {
+          try { URL.revokeObjectURL(prev); } catch (e) { /* ignore */ }
+        }, 3000);
+      }
+    };
+
+    const req = { cache: "default", signal: ctrl.signal };
+    if (resumeAt > 0) req.headers = { Range: `bytes=${resumeAt}-` };
+
+    fetch(target, req)
+      .then(async (r) => {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        const type = r.headers.get("Content-Type") || "image/jpeg";
+        let base = 0;
+        let total = Number(r.headers.get("Content-Length") || 0);
+        if (resumeAt > 0) {
+          const m2 = /^bytes (\d+)-(\d+)\/(\d+)$/.exec(r.headers.get("Content-Range") || "");
+          if (r.status === 206 && m2 && Number(m2[1]) === resumeAt) {
+            base = resumeAt;                       // 续传生效，从上次断点接着算
+            total = Number(m2[3]) || total;
+          } else {
+            partial.chunks = [];                   // 服务端没认这个 Range，整份重来
+            partial.got = 0;
+          }
+        }
+        const reader = r.body && typeof r.body.getReader === "function"
+          ? r.body.getReader() : null;
+        if (!reader) {
+          const buf = new Uint8Array(await r.arrayBuffer());
+          partial.chunks.push(buf);
+          partial.got += buf.length;
+          finish(new Blob(partial.chunks, { type }));
+          return;
+        }
+        let received = 0;
+        let lastTick = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (stale()) {
+            try { reader.cancel(); } catch (e) { /* ignore */ }
+            clearTimeout(idleTimer);
+            idleTimer = null;
+            return;
+          }
+          if (done) break;
+          if (value && value.length) {
+            partial.chunks.push(value);
+            partial.got += value.length;
+            received += value.length;
+            img._loadFirstAt = performance.now(); // 有字节进来就不算卡住
+            armIdle();
+            const now = performance.now();
+            const doneSoFar = base + received;
+            // 完整到达的那一批不回调，避免缓存命中瞬间闪一下"100%"
+            if (now - lastTick > 150 && !(total > 0 && doneSoFar >= total)) {
+              lastTick = now;
+              if (opts.onProgress) {
+                const pct = total > 0
+                  ? Math.min(99, Math.round((doneSoFar / total) * 100)) : 0;
+                opts.onProgress(pct, doneSoFar, total);
+              }
+            }
+          }
+        }
+        finish(new Blob(partial.chunks, { type }));
+      })
+      .catch((err) => {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+        if (stale()) return;
+        if (err && err.name === "AbortError" && failHandled) return;
+        failed();
+      });
   };
 
   const assign = () => {
     if (stale()) return;
     failHandled = false;
     img.dataset.loadFailed = "0";
-    if (attempt === 0) {
-      img.src = url;
-    } else {
-      const sep = url.includes("?") ? "&" : "?";
-      img.src = `${url}${sep}retry=${attempt}&_=${Date.now()}`;
+    clearLoadTimer();
+    abortImageFetch(img);
+    const w = widthFor(attempt);
+    const sized = w ? withParams(url, { w }) : url;
+    const target = attempt === 0 ? sized : withParams(sized, { retry: attempt, _: Date.now() });
+    logicalSrc = target;
+    img._wantedSrc = target;
+    img._loadStartedAt = performance.now();
+    img._loadFirstAt = performance.now();
+    if (attempt > 0) {
       console.info(
-        `[图片重试] ${img.id || img.alt || "image"} 第 ${attempt}/${IMG_RETRY_DELAYS.length} 次`,
-        img.src,
+        `[图片重试] ${img.id || img.alt || "image"} 第 ${attempt}/${IMG_RETRY_DELAYS.length} 次${w ? `（${w}px）` : ""}`,
+        target,
       );
     }
-    img._wantedSrc = img.src;
-    img._loadStartedAt = performance.now();
+    if (stream) {
+      streamToBlob(target, w);
+      return;
+    }
+    img.src = target;
     clearLoadTimer();
-    img._loadTimer = setTimeout(failed, IMG_LOAD_TIMEOUT);
+    img._loadTimer = setTimeout(failed, timeoutMs);
   };
 
   img.onload = () => {
@@ -186,10 +416,14 @@ function loadImage(img, url, opts = {}) {
     clearTimeout(img._retryTimer);
     img._retryTimer = null;
     clearLoadTimer();
+    img._abort = null;
     img._loadStartedAt = 0;
     img._loadFirstAt = 0;
-    img._loadedSrc = img.src;
-    img._wantedSrc = img.src;
+    hideDlBadge(img);
+    // 流式下载时 img.src 是 blob: 地址，逻辑地址仍是原始 URL；
+    // 统一记逻辑地址，看门狗和「同一张不重复请求」的判断才对得上
+    img._loadedSrc = logicalSrc || img.src;
+    img._wantedSrc = img._loadedSrc;
     img._loadedBase = url;
     delete img.dataset.loadFailed;
     if (opts.onLoad) opts.onLoad();
@@ -203,6 +437,7 @@ function loadImage(img, url, opts = {}) {
 function cancelImageLoad(img) {
   if (!img) return;
   img._loadToken = (img._loadToken || 0) + 1;
+  abortImageFetch(img);
   clearTimeout(img._retryTimer);
   img._retryTimer = null;
   clearTimeout(img._loadTimer);
@@ -216,7 +451,16 @@ function cancelImageLoad(img) {
   img.onload = null;
   img.onerror = null;
   img._load = null;
+  img._partial = null;
   delete img.dataset.loadFailed;
+  hideDlBadge(img);
+  if (img._objectURL) {
+    const prev = img._objectURL;
+    img._objectURL = "";
+    setTimeout(() => {
+      try { URL.revokeObjectURL(prev); } catch (e) { /* ignore */ }
+    }, 3000);
+  }
 }
 
 function retryImage(img) {
@@ -293,6 +537,7 @@ function isEditable(el) {
 /* ---------------- 启动 ---------------- */
 
 async function boot() {
+  restoreOrderPref();    // 先恢复排序选择，再启动轮询，首次扫描就按对的顺序
   initImageZoom();
   initLightbox();
   bindEvents();
@@ -334,15 +579,10 @@ function applyConfig(cfg) {
   if (!Array.isArray(state.viewer.extras)) state.viewer.extras = [];
   state.serverEpoch = cfg.server_epoch;
 
-  // 远程省流模式：隐藏历史目录与对比组入口，只保留控制台与实时预览
+  // 远程访问与本机功能一致，仅保留一个「远程」标识方便区分来源
   document.body.classList.toggle("remote-mode", !state.localClient);
   const remoteTag = $("remote-tag");
   if (remoteTag) remoteTag.classList.toggle("hidden", state.localClient);
-  if (!state.localClient) {
-    state.follow = true;
-    state.viewer.manual = false;
-    state.viewer.extras = [];
-  }
 
   // 处理模式
   const modeSel = $("mode");
@@ -371,10 +611,10 @@ function applyConfig(cfg) {
   if (state.semiToken) renderPresets("semi");
 
   updateBrowseUI();
-  if (state.localClient) {
+  if (state.viewer.job || state.viewer.root || state.localClient) {
     loadJobs(state.viewer.job || "", { quiet: true });
   } else {
-    // 远程模式跳过历史目录扫描，只轮询当前输出的实时预览
+    // 远程首次进入且没有浏览设置：直接按自动识别的输出目录拉取对比组
     refreshPairState(true);
   }
   refreshInputCount();
@@ -721,8 +961,8 @@ async function startRun() {
       toast(d.error || "启动失败", "err", 6500);
       return;
     }
-    state.follow = true;
-    $("chk-follow").checked = true;
+    // 排序勾选框完全由用户控制，开始处理也不替用户改。
+    // 清掉最新组快照，让下一轮轮询把新出现的组补进抽屉列表（不跳位置）。
     state.lastPairKey = "";
     state.semiToken = null;
     toast("已开始处理", "ok");
@@ -845,6 +1085,7 @@ function handleStatus(d) {
   updatePhaseUI(d);
   updateRunCard(d);
   updateDock(d);
+  updatePriorityBar(d);
   syncControls(d);
   syncGenProgress(d);
 
@@ -884,6 +1125,8 @@ async function onRunFinished(d) {
     toast(`处理完成：${d.last_summary || ""}`, "ok", 7000);
   } else if (d.total > 0) {
     toast(`已停止：${d.last_summary || ""}`, "warn", 7000);
+  } else if (d.priority_only) {
+    toast(`已停止：${d.last_summary || "插队重生成"}`, "warn", 7000);
   }
   setSaveState(`已更新 ${fmtClock(new Date())}`);
 
@@ -893,11 +1136,13 @@ async function onRunFinished(d) {
     const box = $("log-box");
     requestAnimationFrame(() => { box.scrollTop = box.scrollHeight; });
   }
-  if (state.follow) {
-    state.lastPairKey = "";
-    refreshPairState(true);
-    ensurePairs(true);
-  }
+  // 任务结束只刷新数据，不挪浏览位置：以前这里清 lastPairKey + 强制刷新，
+  // 结果正在看历史图也会被一把拉到最新一张。是否跳到最新只由用户点
+  // 「刷新」按钮决定，这里连列表都只做增量刷新。
+  refreshPairState();
+  ensurePairs(true).then((pairs) => {
+    if (state.drawerOpen && state.viewer.job) renderPairList(pairs);
+  });
 }
 
 function updatePhaseUI(d) {
@@ -945,24 +1190,32 @@ function updateRunCard(d) {
   const phase = d.phase || "idle";
   const total = Number(d.total) || 0;
   const index = Number(d.index) || 0;
-  // 本次服务进程还没跑过任务时，用持久化的上次运行摘要填充进度
-  const hist = total ? null : idleHistory(d);
+  const prioActive = d.priority_active;
+  const prioCount = Array.isArray(d.priority) ? d.priority.length : 0;
+  const prioritySession = !!prioActive || !!d.priority_only;
+  // 本次服务进程还没跑过任务时，用持久化的上次运行摘要填充进度；
+  // 插队运行有自己的摘要，不借用主批次的历史进度
+  const hist = (total || prioritySession) ? null : idleHistory(d);
 
   $("rail-phase-text").textContent = PHASE_LABEL[phase] || "空闲";
   $("rail-phase-text").className = phase;
 
   $("run-stats").textContent = total
     ? `成功 ${d.success} · 失败 ${d.fail}`
-    : (hist && hist.fromLastRun
-      ? `上次 成功 ${hist.success} · 失败 ${hist.fail}`
-      : "—");
+    : (prioActive || d.priority_only)
+      ? `插队成功 ${Number(d.priority_done) || 0} · 失败 ${Number(d.priority_fail) || 0}`
+      : (hist && hist.fromLastRun
+        ? `上次 成功 ${hist.success} · 失败 ${hist.fail}`
+        : "—");
 
   const bar = $("rail-progress");
   if (phase === "waiting" || phase === "paused") bar.className = "progress " + phase;
   else if (phase === "stopping") bar.className = "progress stopping";
   else if (phase === "running") bar.className = "progress running";
   else if (phase === "idle" && d.completed) {
-    bar.className = (Number(d.fail) || 0) > 0
+    const failed = (Number(d.fail) || 0)
+      + (Number(d.priority_fail) || 0);
+    bar.className = failed > 0
       ? "progress warn-done"
       : "progress completed";
   } else if (phase === "idle" && hist) {
@@ -971,13 +1224,17 @@ function updateRunCard(d) {
 
   const pct = total
     ? Math.min(100, Math.max(0, Number(d.progress) || 0))
-    : (hist && hist.total ? Math.min(100, hist.done / hist.total * 100) : 0);
+    : prioritySession
+      ? 0
+      : (hist && hist.total ? Math.min(100, hist.done / hist.total * 100) : 0);
   $("rail-progress-fill").style.width = pct + "%";
 
   let text = "准备就绪";
   if (total) {
     if (phase === "running") {
-      text = `${Math.min(index + 1, total)}/${total} · ${d.current_file || ""}`;
+      text = prioActive
+        ? `${Math.min(index + 1, total)}/${total} · 插队重生成 ${prioActive.name}`
+        : `${Math.min(index + 1, total)}/${total} · ${d.current_file || ""}`;
     } else if (phase === "waiting") {
       text = `等待确认 · ${Math.min(index + 1, total)}/${total}`;
     } else if (phase === "paused") {
@@ -986,7 +1243,14 @@ function updateRunCard(d) {
       text = "正在停止…";
     } else {
       text = d.last_summary || (d.completed ? "全部完成" : "准备就绪");
+      if (prioCount) text += ` · 待执行 ${prioCount} 张`;
     }
+  } else if (prioActive) {
+    text = `插队重生成 · ${prioActive.name}`;
+  } else if (prioCount) {
+    text = `待执行 ${prioCount} 张 · ${phase === "running" ? "准备中" : "等待开始"}`;
+  } else if (d.priority_only && d.last_summary) {
+    text = d.last_summary;
   } else if (hist) {
     text = hist.completed
       ? `上次完成：共 ${hist.total} 张`
@@ -1084,14 +1348,26 @@ function updateDock(d) {
   const phase = d.phase || "idle";
   $("dock-phase-text").textContent = PHASE_LABEL[phase] || "空闲";
   const total = Number(d.total) || 0;
-  const hist = total ? null : idleHistory(d);
+  const prioActive = d.priority_active;
+  const prioCount = Array.isArray(d.priority) ? d.priority.length : 0;
+  const prioritySession = !!prioActive || !!d.priority_only;
+  const hist = (total || prioritySession) ? null : idleHistory(d);
   let text = "准备就绪";
   if (total) {
-    if (phase === "idle") text = d.last_summary || (d.completed ? "全部完成" : "准备就绪");
-    else if (phase === "waiting") text = `待确认 · ${Math.min(d.index + 1, total)}/${total}`;
+    if (phase === "idle") {
+      text = d.last_summary || (d.completed ? "全部完成" : "准备就绪");
+      if (prioCount) text += ` · 待执行 ${prioCount} 张`;
+    } else if (phase === "waiting") text = `待确认 · ${Math.min(d.index + 1, total)}/${total}`;
     else if (phase === "paused") text = `已暂停 · ${Math.min(d.index + 1, total)}/${total}`;
     else if (phase === "stopping") text = "正在停止…";
+    else if (prioActive) text = `插队 · ${prioActive.name}`;
     else text = `${Math.min(d.index + 1, total)}/${total} · ${d.current_file || ""}`;
+  } else if (prioActive) {
+    text = `插队 · ${prioActive.name}`;
+  } else if (prioCount) {
+    text = `待执行 ${prioCount} 张`;
+  } else if (d.priority_only && d.last_summary) {
+    text = d.last_summary;
   } else if (hist) {
     text = hist.completed
       ? `上次完成 · ${hist.total} 张`
@@ -1100,7 +1376,9 @@ function updateDock(d) {
   $("dock-stats").textContent = text;
   const pct = total
     ? Math.min(100, Math.max(0, Number(d.progress) || 0))
-    : (hist && hist.total ? Math.min(100, hist.done / hist.total * 100) : 0);
+    : prioritySession
+      ? 0
+      : (hist && hist.total ? Math.min(100, hist.done / hist.total * 100) : 0);
   $("dock-fill").style.width = pct + "%";
 
   const btn = $("dock-action");
@@ -1128,6 +1406,7 @@ function syncControls(d) {
   $("btn-resume").disabled = !locked || !d.paused || d.stopping;
   $("btn-stop").disabled = !locked || d.stopping;
   $("rail-mode-label").textContent = $("mode").value || "全自动模式";
+  updateRequeueButton();
 }
 
 function setNet(ok) {
@@ -1208,7 +1487,7 @@ async function pollPairs() {
 }
 
 async function refreshPairState(force = false) {
-  // 本机未选择目录时无需轮询；远程模式由服务端定位当前输出目录
+  // 未选择目录时无需轮询（远程首次进入由服务端回填当前输出目录）
   if (!state.viewer.job && state.localClient) {
     updateStageInfo(null);
     if (!state.viewing) renderEmpty("选择输出文件夹后，这里会自动显示对比图");
@@ -1216,42 +1495,100 @@ async function refreshPairState(force = false) {
     return;
   }
   const jobNow = state.viewer.job;
-  // 非跟随时告诉服务端当前看的是哪一对，拿回它的最新状态
-  const viewName = (!state.follow && state.viewing) ? state.viewing.name : "";
+  // 始终告诉服务端当前看的是哪一对，拿回它的最新状态。
+  // 被重生成的可能不是最新那一组，得靠 view_pair 原地刷新
+  const viewName = state.viewing ? state.viewing.name : "";
+  let listDirty = false;
   try {
     const d = await getJSON(
       `/api/state?root=${encodeURIComponent(state.viewer.root)}`
       + `&job=${encodeURIComponent(state.viewer.job)}`
       + (viewName ? `&view=${encodeURIComponent(viewName)}` : ""), 12000);
     if (jobNow !== state.viewer.job) return; // 期间切换了任务文件夹
-    // 远程模式服务端只返回当前输出目录的最新一张，这里同步目录用于拼图片 URL
-    if (!state.localClient) {
-      state.viewer.job = d.job || "";
-      state.viewer.root = d.root || state.viewer.job;
+    // 服务端会把自动识别的输出目录回填到 job/root，这里同步用于拼图片 URL
+    if (!state.viewer.job && d.job) {
+      state.viewer.job = d.job;
+      state.viewer.root = d.root || d.job;
     }
     state.pairState = d;
     updateStageInfo(d);
-    if (state.follow) {
-      const latest = d.latest;
-      if (!latest) {
-        renderEmpty();
-        state.lastPairKey = "";
+    // 排序模式（时间序 / 固定序）只决定列表与上下切图的顺序；
+    // 两种模式都不会自动跟随或跳到最新——只有用户主动点「刷新」按钮才跳。
+    const latest = d.latest;
+    if (latest) {
+      const key = `${latest.name}@${Math.round(latest.max_mtime || 0)}`;
+      if (key !== state.lastPairKey) {
+        state.lastPairKey = key;
+        listDirty = true;
+      }
+    } else if (state.lastPairKey) {
+      state.lastPairKey = "";
+      listDirty = true;
+    }
+
+    if (!state.viewing) {
+      // 还没有画面（刚进页面 / 刚切目录）：先填一张，之后位置就交给你
+      if (latest) {
+        cachePairRecord(latest);
+        renderPair(latest, { flash: false });
+        updateNavFromCache();
       } else {
-        const key = `${latest.name}@${Math.round(latest.max_mtime || 0)}`;
-        if (force || key !== state.lastPairKey) {
-          state.lastPairKey = key;
-          cachePairRecord(latest);
-          renderPair(latest, { flash: !force });
-          updateNavFromCache();
+        renderEmpty();
+        // 最后一张被删除时列表缓存也要跟着清掉，否则抽屉还留着已删的组
+        if (state.pairs && state.pairs.length) {
+          const pairs = await ensurePairs(true);
+          if (jobNow !== state.viewer.job) return;
+          if (state.drawerOpen) renderPairList(pairs);
         }
       }
-    } else if (state.viewing && d.view_pair
-               && state.viewing.name === viewName) {
-      // 停在还没生成 target 的那一对等待时，生成完成后原地刷新
-      const vp = d.view_pair;
-      if (force || pairStateKey(vp) !== pairStateKey(state.viewing)) {
-        cachePairRecord(vp);
-        renderPair(vp, { flash: true });
+    } else if (d.view_pair && state.viewing.name === viewName) {
+      // 正在看的那一组被重新生成（mtime 变化）或强制刷新：原地更新内容，
+      // 浏览位置绝不被拉走——刷新 ≠ 跳最新
+      if (force || pairStateKey(d.view_pair) !== pairStateKey(state.viewing)) {
+        cachePairRecord(d.view_pair);
+        renderPair(d.view_pair, { flash: true });
+        listDirty = true;
+      }
+    } else if (viewName && !d.view_pair) {
+      // 正在重新生成的那一对：target 在生成过程中会被重写，扫描时会短暂
+      // 看不到它。这不是被删除，保持当前画面等新图出来，
+      // 不要把浏览位置跳到相邻一张（生成完再原地刷新）。
+      if (!isPairPending(viewName)) {
+        // 正在看的这一对已被删除（可能是别的浏览器删的）：就近切到相邻一张
+        const stale = state.pairs || [];
+        let oldIdx = stale.findIndex((x) => x.name === viewName);
+        const pairs = await ensurePairs(true);
+        if (jobNow !== state.viewer.job) return;
+        if (state.drawerOpen) renderPairList(pairs);
+        if (!pairs.length) {
+          state.lastPairKey = "";
+          renderEmpty("这一组已删除，目录里没有其他对比图");
+          updateNavButtons([], -1);
+          updateRequeueButton();
+        } else {
+          if (oldIdx < 0) oldIdx = pairs.findIndex((x) => x.name === viewName);
+          // 列表里也找不到这一组，多半只是扫描瞬时没命中（target 正在重写），
+          // 保持当前画面别动；以前这里会取「最后一组」，看起来就像莫名跳到最新
+          if (oldIdx >= 0) {
+            const i = Math.min(oldIdx, pairs.length - 1);
+            renderPair(pairs[i], { flash: false });
+            updateNavButtons(pairs, i);
+          }
+        }
+      }
+    }
+
+    // 抽屉打开时按需重排：重生成不会再改变顺序，只有新出现的对比组
+    // 会追加到末尾；正在拖拽列表时先记下来，松手后一次性补上
+    if (listDirty && state.drawerOpen) {
+      const pairs = await ensurePairs(true);
+      if (jobNow !== state.viewer.job || !state.drawerOpen) return;
+      if (pairListSignature(pairs) !== state.pairListSig) {
+        if ($("pair-list").classList.contains("dragging")) {
+          vl.deferred = pairs;
+        } else {
+          renderPairList(pairs);
+        }
       }
     }
   } catch (e) {
@@ -1269,9 +1606,10 @@ function previewStalled() {
     if (img.dataset.loadFailed === "1") return true;
     const first = Number(img._loadFirstAt || 0);
     // 目标图一直没加载成功（哪怕旧的图还在、naturalWidth 不为 0），
-    // 超过 20 秒也视为卡住，避免浏览器挂起却不触发 error
+    // 超过各自阈值也视为卡住，避免浏览器挂起却不触发 error。
+    // 生成图原图很大，阈值由 loadImage 按超时写成 _stallAfterMs，别用一刀切的 20 秒。
     return !!(img._wantedSrc && img._loadedSrc !== img._wantedSrc
-      && first && now - first > 20000);
+      && first && now - first > (Number(img._stallAfterMs) || 20000));
   });
 }
 
@@ -1279,12 +1617,12 @@ let previewRecoveryTimer = null;
 let previewRecoveryAt = 0;
 let previewRecoveryBusy = false;
 
-/** 自动执行与「刷新对比组」按钮相同的刷新；10 秒内最多触发一次 */
+/** 自动执行一次强制刷新数据（只刷新，不跳最新）；10 秒内最多触发一次 */
 async function runPreviewRecovery() {
   if (previewRecoveryBusy) return;
   previewRecoveryBusy = true;
   previewRecoveryAt = Date.now();
-  console.warn("[预览恢复] 预览图加载异常，自动执行刷新对比组");
+  console.warn("[预览恢复] 预览图加载异常，自动强制刷新数据（不跳最新）");
   try {
     await refreshPairState(true);
   } catch (e) {
@@ -1303,7 +1641,7 @@ function schedulePreviewRecovery(delay = 1200) {
   }, wait);
 }
 
-/** 主预览重试失败或请求长时间挂起时，自动执行刷新对比组 */
+/** 主预览重试失败或请求长时间挂起时，自动强制刷新数据（不跳最新） */
 function recoverStalledPreview() {
   if (document.hidden) return;
   if (!state.viewer.job && state.localClient) return;
@@ -1330,6 +1668,11 @@ function cachePairRecord(pair) {
   if (!state.pairs || state.pairsJob !== state.viewer.job) return;
   const i = state.pairs.findIndex((p) => p.name === pair.name);
   if (i >= 0) state.pairs[i] = pair;
+  // 原始（固定）顺序那份也要同步，否则切回哈希序会拿到旧记录
+  if (Array.isArray(state.pairsRaw)) {
+    const j = state.pairsRaw.findIndex((p) => p.name === pair.name);
+    if (j >= 0) state.pairsRaw[j] = pair;
+  }
   // 顺序也可能变了，下次翻页时重新拉一遍完整列表
   state.pairsAt = 0;
 }
@@ -1337,46 +1680,45 @@ function cachePairRecord(pair) {
 function updateStageInfo(d) {
   const job = state.viewer.job;
   const local = state.localClient;
-  let text = local ? "未选择对比图目录" : "远程访问 · 等待处理输出…";
+  let text = "未选择对比图目录";
   let count = 0;
   if (job && d) {
     if (!d.exists) {
-      text = local ? "任务文件夹不存在或已被删除" : "远程访问 · 尚未找到输出目录";
+      text = "任务文件夹不存在或已被删除";
     } else if (!d.count) {
-      text = local ? "共 0 组对比图 · 等待处理输出…" : "远程访问 · 等待处理输出…";
+      text = "共 0 组对比图 · 等待处理输出…";
     } else {
       count = d.count;
-      if (local) {
-        text = `共 ${d.count} 组 · 最新 ${d.latest ? d.latest.name : "—"}`
-          + ` · 更新于 ${d.latest ? fmtTime(d.latest.max_mtime) : "—"}`;
-      } else {
-        text = `实时预览 · ${d.latest ? d.latest.name : "—"}`
-          + ` · 更新于 ${d.latest ? fmtTime(d.latest.max_mtime) : "—"}`;
-      }
+      text = `共 ${d.count} 组 · 最新 ${d.latest ? d.latest.name : "—"}`
+        + ` · 更新于 ${d.latest ? fmtTime(d.latest.max_mtime) : "—"}`;
     }
   } else if (job) {
-    text = local ? "正在读取对比图…" : "远程访问 · 正在读取实时预览…";
+    text = "正在读取对比图…";
   }
   $("stage-info").textContent = text;
   $("stage-info").title = text;
   $("pair-badge").textContent = String(count);
 
   const now = new Date();
-  $("status-bar").textContent = !local
-    ? "远程省流模式：仅保留控制台与实时预览，历史记录和对比组浏览已关闭"
-    : (job
-      ? `${text} · 扫描 ${fmtClock(now)} · ↑↓ 切换 · Tab 沉浸/全屏 · 双击图片全屏`
-      : "先在左侧选择输出文件夹，或指定一个包含 control/ 与 target/ 的目录");
+  const orderText = state.timeOrder ? "按生成时间" : "按固定顺序";
+  $("status-bar").textContent = (job
+    ? `${text} · 排序 ${orderText} · 扫描 ${fmtClock(now)} · ↑↓ 切换 · 空格 重生成 · Tab 沉浸/全屏 · Backspace 删除（弹窗确认）`
+    : "先在左侧选择输出文件夹，或指定一个包含 control/ 与 target/ 的目录")
+    + (local ? "" : " · 远程访问（图片经转发链路传输）");
 }
 
 function renderPair(pair, { flash = true } = {}) {
   resetImageZooms();
   state.viewing = pair;
+  // 确认框还开着时切到了别的对比组（抽屉点选或跳最新）：收起，避免删错/重生成错对象
+  if (state.delAsk && state.delAsk.name !== pair.name) closeDeleteConfirm();
+  if (state.reqAsk && state.reqAsk.name !== pair.name) closeRequeueConfirm();
   renderSide("input", "control", pair);
   renderSide("output", "target", pair);
   $("meta-input").textContent = pair.name + (pair.control_mtime ? " · " + fmtTime(pair.control_mtime) : "");
   $("meta-output").textContent = pair.name + (pair.target_mtime ? " · " + fmtTime(pair.target_mtime) : "");
   updateNavFromCache();
+  updateRequeueButton();
   if (flash) flashCompare();
 }
 
@@ -1387,10 +1729,8 @@ function renderSide(id, side, pair) {
   if (has) {
     ph.classList.add("hidden");
     img.classList.remove("hidden");
-    // 还没生成的图没有 control 副本，左侧直接用输入文件夹里的原图
-    const url = (side === "control" && pair.control_from_input)
-      ? inputImgURL(pair.control_name, pair.control_mtime)
-      : imgURL(state.viewer.job, side, pair[side + "_name"], pair[side + "_mtime"]);
+    // 对比组只展示已生成的条目，两侧都直接走输出文件夹里的文件
+    const url = imgURL(state.viewer.job, side, pair[side + "_name"], pair[side + "_mtime"]);
     // 自动刷新重绘同一对图时，已经成功加载且地址没变的一侧保持原样，
     // 不再重新请求，避免图片闪一下或者被重试请求"顶掉"
     if (img._loadedBase === url && img.naturalWidth > 0) {
@@ -1399,6 +1739,17 @@ function renderSide(id, side, pair) {
       return;
     }
     loadImage(img, url, {
+      widths: previewWidths(side),
+      // 生成图发原图，允许更长的单次加载时间
+      timeout: side === "target" ? IMG_LOAD_TIMEOUT_TARGET : IMG_LOAD_TIMEOUT,
+      // 远程走流式下载：能显示已下载多少，且只按「多久没新字节」判死
+      stream: !state.localClient,
+      idleTimeout: side === "target" ? IMG_STREAM_IDLE_TARGET : IMG_STREAM_IDLE,
+      onProgress: (pct, got, total) => {
+        showDlBadge(img, total > 0
+          ? `下载中 ${pct}% · ${fmtBytes(got)} / ${fmtBytes(total)}`
+          : `下载中 ${fmtBytes(got)}`);
+      },
       onLoad: () => {
         img.classList.remove("hidden");
         ph.classList.add("hidden");
@@ -1421,8 +1772,7 @@ function renderSide(id, side, pair) {
     cancelImageLoad(img);
     img.classList.add("hidden");
     img.removeAttribute("src");
-    ph.textContent = side === "control" ? "原图缺失"
-      : (pair.control_from_input ? "尚未生成" : "生成图缺失");
+    ph.textContent = side === "control" ? "原图缺失" : "生成图缺失";
     ph.classList.remove("hidden");
   }
 }
@@ -1442,6 +1792,217 @@ function renderEmpty(msg) {
   $("meta-input").textContent = "—";
   $("meta-output").textContent = "—";
   updateNavButtons([], -1);
+  updateRequeueButton();
+}
+
+/* ---------------- 插队重生成 ---------------- */
+
+function updateRequeueButton() {
+  const btn = $("btn-requeue");
+  if (!btn) return;
+  const pair = state.viewing;
+  // 已有这组的任务（排队中 / 正在重新生成）就别再显示可点，避免重复添加
+  const queued = !!(pair && isPairPending(pair.name));
+  const disabled = state.requeuePending || queued
+    || state.phase === "stopping"
+    || !state.viewer.job || !pair || !pair.has_control;
+  btn.disabled = disabled;
+  btn.textContent = state.requeuePending ? "加入中…"
+    : (queued ? "⏳ 已在队列" : "⏭ 重生成");
+  btn.title = queued
+    ? `「${pair.name}」已在待执行列表或正在重新生成，不会重复添加`
+    : (!pair || !pair.has_control)
+      ? "当前对比组没有可用的原图"
+      : `将「${pair.name}」的原图加入待执行列表，重新生成并覆盖对应生成图（插队为下一张）；快捷键：空格`;
+}
+
+async function requeueCurrent(pair = state.viewing) {
+  if (state.requeuePending) return;
+  if (!state.viewer.job) return toast("请先选择对比图目录", "warn");
+  if (!pair) return toast("当前没有可重新生成的对比组", "warn");
+  if (!pair.has_control) return toast("这一对没有原图，无法重新生成", "warn");
+  if (state.phase === "stopping") return toast("任务正在停止，请稍后再试", "warn");
+
+  state.requeuePending = true;
+  updateRequeueButton();
+  try {
+    const d = await postJSON("/api/requeue", {
+      job: state.viewer.job,
+      name: pair.name,
+      control_name: pair.control_name || "",
+      from_input: !!pair.control_from_input,
+      settings: collectSettings(),
+    });
+    if (!d.ok) return toast(d.error || "加入待执行失败", "err", 6500);
+    // 服务端发现已有这张的任务时返回 duplicate，不新增，只用 warn 提示
+    toast(d.message || `已加入待执行：${pair.name}`,
+      d.duplicate ? "warn" : "ok", 5200);
+    state.prioritySig = "";
+    pollStatusNow();
+  } catch (e) {
+    toast("加入待执行失败（连接中断）", "err", 6000);
+  } finally {
+    state.requeuePending = false;
+    updateRequeueButton();
+  }
+}
+
+/** 打开居中的重生成确认框：防止误触，只有点按钮 / 再按一次空格 / 方向键切图才消失 */
+function openRequeueConfirm(pair) {
+  if (!state.viewer.job) return toast("请先选择对比图目录", "warn");
+  if (!pair) return toast("当前没有可重新生成的对比组", "warn");
+  if (state.reqAsk && state.reqAsk.name === pair.name) return;
+  // 已有这组的任务就不再弹确认框，免得确认完发现是重复添加
+  if (isPairPending(pair.name)) {
+    return toast(`「${pair.name}」已在待执行列表或正在重新生成，不会重复添加`, "warn", 3600);
+  }
+  if (state.delAsk) closeDeleteConfirm();   // 两个确认框互斥
+  if (!pair.has_control) return toast("这一对没有原图，无法重新生成", "warn");
+  if (state.phase === "stopping") return toast("任务正在停止，请稍后再试", "warn");
+  if (state.requeuePending) return;
+  state.reqAsk = pair;
+  state.reqFocus = document.activeElement;
+  $("req-name").textContent = pair.name;
+  // 缩略图与删除确认框同源，核对时能直接看清是哪两张
+  setDelThumb($("req-img-control"), pair.control_name
+    ? thumbURL(state.viewer.job, "control", pair.control_name, pair.control_mtime, 360)
+    : "");
+  setDelThumb($("req-img-target"), pair.target_name
+    ? thumbURL(state.viewer.job, "target", pair.target_name, pair.target_mtime, 360)
+    : "");
+  $("req-modal").classList.remove("hidden");
+  updateScrim();
+  // 默认焦点在「取消」：进页面顺手敲空格不会误重生成
+  requestAnimationFrame(() => {
+    if (state.reqAsk) $("btn-req-cancel").focus();
+  });
+}
+
+function closeRequeueConfirm() {
+  if (!state.reqAsk) return;
+  state.reqAsk = null;
+  $("req-modal").classList.add("hidden");
+  updateScrim();
+  const back = state.reqFocus;
+  state.reqFocus = null;
+  if (back && back.isConnected && typeof back.focus === "function") {
+    try { back.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+  }
+}
+
+/** 真正执行重生成：点「确认重生成」或弹窗里再按一次空格 */
+function confirmRequeuePrompt() {
+  const pair = state.reqAsk;
+  if (!pair) return;
+  closeRequeueConfirm();
+  requeueCurrent(pair);
+}
+
+/** 空格触发重生成前的可用性判断（与按钮 disabled 条件一致） */
+function requeueBlockedReason() {
+  if (state.requeuePending) return "正好在加入待执行，请稍等";
+  if (state.phase === "stopping") return "任务正在停止，请稍后再试";
+  if (!state.viewer.job) return "请先选择对比图目录";
+  if (!state.viewing) return "当前没有可重新生成的对比组";
+  if (isPairPending(state.viewing.name)) {
+    return `「${state.viewing.name}」已在待执行列表或正在重新生成，不会重复添加`;
+  }
+  if (!state.viewing.has_control) return "这一对没有原图，无法重新生成";
+  return "";
+}
+
+function prioritySignature(items, active) {
+  const parts = [active ? `a${active.id}:${active.name}` : "a"];
+  for (const it of items) parts.push(`${it.id}:${it.name}`);
+  return parts.join("|");
+}
+
+/** 这一组是否正在重新生成（排队中或正在出图） */
+function isPairPending(name) {
+  if (!name) return false;
+  const act = state.priorityActive;
+  if (act && act.name === name) return true;
+  return (state.priority || []).some((it) => it && it.name === name);
+}
+
+/** 同步服务端插队队列：待执行条与每个任务的移除按钮 */
+function updatePriorityBar(d) {
+  const items = Array.isArray(d.priority) ? d.priority : [];
+  const active = d.priority_active || null;
+  state.priority = items;
+  state.priorityActive = active;
+  const bar = $("priority-bar");
+  if (!bar) return;
+  const show = items.length > 0 || !!active;
+  bar.classList.toggle("hidden", !show);
+  if (!show) {
+    if (state.prioritySig !== "") {
+      state.prioritySig = "";
+      $("priority-items").innerHTML = "";
+    }
+    return;
+  }
+  const sig = prioritySignature(items, active);
+  if (sig === state.prioritySig) return;
+  state.prioritySig = sig;
+
+  const box = $("priority-items");
+  box.innerHTML = "";
+  if (active) {
+    const chip = document.createElement("span");
+    chip.className = "priority-chip active";
+    chip.title = `正在插队生成：${active.name}`;
+    const name = document.createElement("span");
+    name.className = "pname";
+    name.textContent = active.name;
+    chip.append("生成中 · ", name);
+    box.appendChild(chip);
+  }
+  for (const it of items) {
+    const chip = document.createElement("span");
+    chip.className = "priority-chip";
+    chip.title = `待执行：${it.name}\n${it.job || ""}`;
+    const name = document.createElement("span");
+    name.className = "pname";
+    name.textContent = it.name;
+    const del = document.createElement("button");
+    del.type = "button";
+    del.className = "prio-del";
+    del.title = "从待执行列表移除";
+    del.setAttribute("aria-label", `移除 ${it.name}`);
+    del.dataset.priorityRemove = String(it.id);
+    del.textContent = "✕";
+    chip.append(name, del);
+    box.appendChild(chip);
+  }
+}
+
+async function removePriorityItem(id) {
+  try {
+    const d = await postJSON("/api/requeue/remove", { id: Number(id) });
+    if (!d.ok) return toast(d.error || "移除失败", "err");
+    state.prioritySig = "";
+    pollStatusNow();
+  } catch (e) {
+    toast("移除失败（连接中断）", "err");
+  }
+}
+
+async function clearPriority() {
+  const count = state.priority.length;
+  if (!count) return;
+  if (!window.confirm(`清空待执行列表（${count} 张）？正在生成的一张不会中断。`)) {
+    return;
+  }
+  try {
+    const d = await postJSON("/api/requeue/clear", {});
+    if (!d.ok) return toast(d.error || "清空失败", "err");
+    state.prioritySig = "";
+    pollStatusNow();
+    toast(`已清空待执行列表（${d.removed || 0} 张）`, "ok", 3000);
+  } catch (e) {
+    toast("清空失败（连接中断）", "err");
+  }
 }
 
 function flashCompare() {
@@ -1452,8 +2013,28 @@ function flashCompare() {
   setTimeout(() => cmp.classList.remove("flash"), 1100);
 }
 
+/** 生成时间：优先用目标图，其次两张里较新的那张 */
+function pairTimeValue(p) {
+  return p.target_mtime || p.max_mtime || p.control_mtime || 0;
+}
+
+/** 按当前模式给对比组排序：
+ *  勾选「按生成时间」→ 按生成时间（新生成的排最后）
+ *  未勾选            → 服务端给的固定浏览顺序（pair_order，只增不删） */
+function sortPairsByMode(list) {
+  const arr = Array.isArray(list) ? list.slice() : [];
+  if (!state.timeOrder) return arr;
+  arr.sort((a, b) => {
+    const d = pairTimeValue(a) - pairTimeValue(b);
+    if (d) return d;
+    const an = String(a.name).toLowerCase();
+    const bn = String(b.name).toLowerCase();
+    return an < bn ? -1 : an > bn ? 1 : 0;
+  });
+  return arr;
+}
+
 async function ensurePairs(force = false) {
-  if (!state.localClient) return []; // 远程省流模式不拉取整个对比组列表
   if (!state.viewer.job) return [];
   const now = Date.now();
   if (!force && state.pairs && state.pairsJob === state.viewer.job && now - state.pairsAt < 2500) {
@@ -1463,7 +2044,8 @@ async function ensurePairs(force = false) {
   try {
     const d = await getJSON("/api/pairs?job=" + encodeURIComponent(state.viewer.job));
     if (jobNow !== state.viewer.job) return state.pairs || [];
-    state.pairs = d.pairs || [];
+    state.pairsRaw = d.pairs || [];
+    state.pairs = sortPairsByMode(state.pairsRaw);
     state.pairsJob = state.viewer.job;
     state.pairsAt = now;
     $("drawer-count").textContent = String(state.pairs.length);
@@ -1473,9 +2055,8 @@ async function ensurePairs(force = false) {
   }
 }
 
-/** 与原查看器一样：未手动指定目录时，定期跟随输出文件夹 */
+/** 未手动指定目录时，定期跟随输出文件夹 */
 async function autoFollowOutput() {
-  if (!state.localClient) return; // 远程模式由 /api/state 自动定位输出目录
   if (state.viewer.manual || state.phase !== "idle") return;
   try {
     const d = await getJSON("/api/autodetect", 6000);
@@ -1504,8 +2085,31 @@ function updateNavFromCache() {
   updateNavButtons(state.pairs, idx);
 }
 
+/** 立刻跳到时间上最新的一组：只由用户主动点「刷新」按钮调用，
+ *  任何自动刷新（任务结束、预览恢复、断线重连、新组出现）都不得改变浏览位置。
+ *  返回最终落到的对比组（无图时返回 null）。 */
+async function jumpToLatest() {
+  if (!state.viewer.job) return null;
+  const pairs = await ensurePairs(true);
+  if (!pairs.length) {
+    updateNavButtons([], -1);
+    return null;
+  }
+  // 不依赖当前排序：直接在原始顺序里按生成时间取最大的一张
+  let latest = pairs[0];
+  for (const p of pairs) {
+    if (pairTimeValue(p) >= pairTimeValue(latest)) latest = p;
+  }
+  state.lastPairKey = `${latest.name}@${Math.round(latest.max_mtime || 0)}`;
+  const same = !!(state.viewing && state.viewing.name === latest.name
+    && pairStateKey(state.viewing) === pairStateKey(latest));
+  if (!same) renderPair(latest, { flash: false });
+  updateNavFromCache();
+  if (state.drawerOpen) renderPairList(pairs);
+  return latest;
+}
+
 async function navigate(offset) {
-  if (!state.localClient) return; // 远程模式不支持逐对浏览
   if (!state.viewer.job) return toast("请先选择对比图目录", "err");
   // 优先用短缓存，键盘连续切换时不必每次都重新扫描整个目录
   const pairs = await ensurePairs(false);
@@ -1519,13 +2123,47 @@ async function navigate(offset) {
   if (idx < 0) idx = 0;
   idx = Math.max(0, Math.min(pairs.length - 1, idx + offset));
   renderPair(pairs[idx]);
-  updateNavButtons(pairs, idx);
-  setFollow(false);
+  // 切图不改变排序勾选框：它只负责列表口径，由用户自己点选
+  updateNavFromCache();
 }
 
-function setFollow(on) {
-  state.follow = !!on;
-  $("chk-follow").checked = state.follow;
+/** 「按生成时间」勾选框：只由用户点选改变（切图/删除/开始处理都不动它）。
+ *  勾选 → 列表按生成时间排序；取消 → 固定（哈希）浏览顺序。
+ *  它只切换列表与上下切图的顺序，不会跳到最新一张。 */
+// key 沿用旧名，老用户的已保存选择可以直接继承
+const ORDER_PREF_KEY = "a2r_follow_order";
+
+/** 记住用户的选择，下次打开页面沿用 */
+function saveOrderPref() {
+  try { localStorage.setItem(ORDER_PREF_KEY, state.timeOrder ? "1" : "0"); } catch (e) { /* ignore */ }
+}
+
+function restoreOrderPref() {
+  let saved = null;
+  try { saved = localStorage.getItem(ORDER_PREF_KEY); } catch (e) { /* ignore */ }
+  // 没存过就默认按生成时间（和以前一致）
+  const on = saved === null ? true : saved === "1";
+  state.timeOrder = on;
+  $("chk-follow").checked = on;
+}
+
+function setOrderMode(on) {
+  const next = !!on;
+  const changed = state.timeOrder !== next;
+  state.timeOrder = next;
+  $("chk-follow").checked = next;
+  if (!changed) return;
+  saveOrderPref();
+  // 排序依据跟着切：用服务端原始顺序重排，不必重新扫描目录；
+  // 当前在看哪一组保持不变（只是它在列表里的位置变了）
+  if (state.pairs && state.pairsJob === state.viewer.job) {
+    const raw = (Array.isArray(state.pairsRaw) && state.pairsRaw.length)
+      ? state.pairsRaw : state.pairs;
+    state.pairs = sortPairsByMode(raw);
+    if (state.drawerOpen) renderPairList(state.pairs);
+    updateNavFromCache();
+  }
+  if (state.pairState) updateStageInfo(state.pairState);
 }
 
 function initFitMode() {
@@ -1564,19 +2202,43 @@ function setDrawerInert(inert) {
 }
 
 async function openDrawer() {
-  if (!state.localClient) return; // 远程模式不提供对比组列表
   closeSidebar({ keepScrim: true });
   state.drawerOpen = true;
   $("drawer").classList.add("open");
   setDrawerInert(false);
   updateScrim();
-  $("pair-list").innerHTML = '<div class="drawer-empty">加载中…</div>';
+  // 有缓存时先把列表结构/文字画出来，再后台强制刷新；缩略图单独按需加载
+  const cached = (state.pairs && state.pairsJob === state.viewer.job)
+    ? state.pairs : null;
+  if (cached && cached.length) renderPairList(cached);
+  else $("pair-list").innerHTML = '<div class="drawer-empty">加载中…</div>';
   const pairs = await ensurePairs(true);
-  renderPairList(pairs);
-  // 列表现在是"旧→新"，当前查看的一对可能靠近末尾，打开时滚到可见位置
-  const active = $("pair-list").querySelector(".pair-item.active");
-  if (active) active.scrollIntoView({ block: "center" });
-  setTimeout(() => $("pair-search").focus(), 240);
+  if (!state.drawerOpen) return; // 加载期间抽屉被关掉
+  if (pairListSignature(pairs) !== state.pairListSig) renderPairList(pairs);
+  // 列表是"旧→新"，当前查看的一对可能靠近末尾，打开时定位到可见位置
+  const idx = state.viewing
+    ? vl.items.findIndex((p) => p.name === state.viewing.name)
+    : -1;
+  if (idx >= 0) vlScrollToIndex(idx);
+  // 桌面上打开就聚焦搜索框，方便直接打字过滤；
+  // 触屏设备不自动聚焦——否则一比打开抽屉就弹出输入法，把列表顶掉
+  if (hasFinePointer()) {
+    setTimeout(() => {
+      const search = $("pair-search");
+      if (!search || !state.drawerOpen || document.activeElement === search) return;
+      try { search.focus({ preventScroll: true }); } catch (e) { search.focus(); }
+    }, 240);
+  }
+}
+
+/** 是否为“鼠标 + 悬停”的桌面环境；触屏（手机/平板）返回 false */
+function hasFinePointer() {
+  try {
+    if (!window.matchMedia) return true;
+    return window.matchMedia("(hover: hover) and (pointer: fine)").matches;
+  } catch (e) {
+    return true;
+  }
 }
 
 function closeDrawer() {
@@ -1586,51 +2248,533 @@ function closeDrawer() {
   updateScrim();
 }
 
+/* ---------------- 对比组列表：虚拟滚动 ----------------
+ * 之前是把 1000 行一次性塞进 DOM（每行两张图），无论怎么优化滚动，
+ * 主线程都要为 1000 个节点维护样式与布局，拖拽必然掉帧。
+ * 这里改成只保留可视区上下各若干行（约 30 个节点）：
+ *   .vl-sizer   按总行数撑出完整滚动高度
+ *   .vl-window  绝对定位容器，行用 translate3d 定位到各自索引位置
+ * 滚动/拖动时每帧只创建或回收 0~3 个节点，其余只改 transform。
+ */
+const VL_ROW_H = 82;          // 与 .pair-item 的 height 一致
+const VL_GAP = 8;             // 行间距，与 .pair-item 的 margin-bottom 一致
+const VL_PITCH = VL_ROW_H + VL_GAP;
+const VL_PAD = 12;            // .drawer-list 的 padding
+const VL_BUFFER = 8;          // 可视区上下各多渲染几行，快速拖动不露白
+
+const vl = {
+  box: null, sizer: null, win: null,
+  items: [],
+  nodes: new Map(),   // index -> DOM 节点
+  start: -1, end: -1,
+  rafId: 0,
+  bound: false,
+  deferred: null,     // 拖拽期间攒下的待重排数据
+  loadedThumbs: new Set(), // 已加载过的缩略图 URL，滚回原位时不再闪一下白底
+};
+
+function markThumbLoaded(e) {
+  const img = e.target;
+  const raw = img && img.getAttribute ? img.getAttribute("src") : "";
+  if (raw) {
+    if (vl.loadedThumbs.size > 5000) vl.loadedThumbs.clear();
+    vl.loadedThumbs.add(raw);
+  }
+  const wrap = img && img.closest ? img.closest(".thumb") : null;
+  if (wrap) wrap.classList.remove("loading");
+}
+
+function vlEnsure() {
+  const box = $("pair-list");
+  if (!box) return null;
+  if (vl.box === box && vl.sizer && vl.sizer.isConnected) return box;
+  box.classList.add("vl");
+  box.textContent = "";
+  const sizer = document.createElement("div");
+  sizer.className = "vl-sizer";
+  const win = document.createElement("div");
+  win.className = "vl-window";
+  sizer.appendChild(win);
+  box.appendChild(sizer);
+  vl.box = box;
+  vl.sizer = sizer;
+  vl.win = win;
+  vl.nodes.clear();
+  vl.start = -1;
+  vl.end = -1;
+  if (!vl.bound) {
+    vl.bound = true;
+    box.addEventListener("scroll", () => vlSchedule(), { passive: true });
+    if ("ResizeObserver" in window) {
+      // 抽屉展开/收起、窗口缩放都会改变可视高度，需要重新算窗口
+      new ResizeObserver(() => vlRender(true)).observe(box);
+    }
+  }
+  return box;
+}
+
+function vlSchedule() {
+  if (vl.rafId) return;
+  vl.rafId = requestAnimationFrame(() => {
+    vl.rafId = 0;
+    vlRender(false);
+  });
+}
+
+function vlRow(p, index) {
+  // 行内要放删除按钮，不能再是 <button>（按钮里嵌套按钮非法且会抢焦点）
+  const item = document.createElement("div");
+  item.setAttribute("role", "button");
+  item.setAttribute("tabindex", "0");
+  item.dataset.name = p.name;
+  item._pair = p;
+  item.className = "pair-item"
+    + (state.viewing && state.viewing.name === p.name ? " active" : "");
+  const inThumb = p.has_control
+    ? `<span class="thumb in loading"><img data-thumb="${esc(thumbURL(state.viewer.job, "control", p.control_name, p.control_mtime))}" decoding="async" draggable="false" alt=""></span>`
+    : '<span class="thumb missing">缺</span>';
+  const outThumb = p.has_target
+    ? `<span class="thumb out loading"><img data-thumb="${esc(thumbURL(state.viewer.job, "target", p.target_name, p.target_mtime))}" decoding="async" draggable="false" alt=""></span>`
+    : '<span class="thumb missing">缺</span>';
+  const chipC = p.has_control ? '<span class="chip ok">原✓</span>' : '<span class="chip miss">原缺</span>';
+  const chipT = p.has_target
+    ? '<span class="chip ok">生✓</span>'
+    : '<span class="chip miss">生缺</span>';
+  const time = p.has_target ? p.target_mtime : p.max_mtime;
+  item.innerHTML = `
+    <span class="pair-thumbs">${inThumb}${outThumb}</span>
+    <span class="pair-info">
+      <span class="pair-name" title="${esc(p.name)}">${esc(p.name)}</span>
+      <span class="pair-time">${fmtTime(time, true)}</span>
+      <span class="chips">${chipC}${chipT}</span>
+    </span>
+    <button type="button" class="pair-del" title="删除这一组（同时删除 control 与 target 文件）"
+      aria-label="删除对比组 ${esc(p.name)}">✕</button>`;
+  // 窗口内最多几十行，直接给 src 即可；URL 带 mtime，回滚时走浏览器缓存
+  for (const img of item.querySelectorAll("img[data-thumb]")) {
+    const src = img.dataset.thumb;
+    delete img.dataset.thumb;
+    img.addEventListener("load", markThumbLoaded, { once: true });
+    img.addEventListener("error", markThumbLoaded, { once: true });
+    // 之前已加载过：直接去掉流光占位，滚回原位不会闪一下
+    if (vl.loadedThumbs.has(src)) {
+      const wrap = img.closest(".thumb");
+      if (wrap) wrap.classList.remove("loading");
+    }
+    img.src = src;
+  }
+  const open = () => {
+    renderPair(p);
+    closeDrawer();
+  };
+  item.addEventListener("click", (e) => {
+    if (e.target.closest(".pair-del")) return;
+    open();
+  });
+  item.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    if (e.target.closest(".pair-del")) return;
+    e.preventDefault();
+    open();
+  });
+  const del = item.querySelector(".pair-del");
+  del.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    deletePair(p, item);
+  });
+  return item;
+}
+
+function vlRender(force = false) {
+  const box = vl.box || vlEnsure();
+  if (!box || !vl.win) return;
+  const total = vl.items.length;
+  if (!total) return;
+  // 抽屉处于收起状态时可视高度为 0，先按一屏的量渲染，展开后 ResizeObserver 会补
+  const viewH = box.clientHeight || 480;
+  const scrollTop = box.scrollTop;
+  let start = Math.floor((scrollTop - VL_PAD) / VL_PITCH) - VL_BUFFER;
+  if (start < 0) start = 0;
+  let end = Math.ceil((scrollTop + viewH - VL_PAD) / VL_PITCH) + VL_BUFFER;
+  if (end > total) end = total;
+  if (end <= start) end = Math.min(total, start + 12);
+  if (!force && start === vl.start && end === vl.end
+      && vl.nodes.size === end - start) {
+    return;
+  }
+  vl.start = start;
+  vl.end = end;
+
+  for (let i = start; i < end; i++) {
+    const p = vl.items[i];
+    let node = vl.nodes.get(i);
+    if (node && node._pair !== p) {
+      node.remove();
+      vl.nodes.delete(i);
+      node = null;
+    }
+    if (!node) {
+      node = vlRow(p, i);
+      vl.nodes.set(i, node);
+      vl.win.appendChild(node);
+    }
+    const y = i * VL_PITCH;
+    if (node._py !== y) {
+      node._py = y;
+      node.style.transform = `translate3d(0, ${y}px, 0)`;
+    }
+    const active = !!(state.viewing && state.viewing.name === p.name);
+    if (node.classList.contains("active") !== active) node.classList.toggle("active", active);
+  }
+  // 回收窗口外（含顺序变化后索引对不上）的节点
+  for (const [i, node] of vl.nodes) {
+    if (i < start || i >= end || node._pair !== vl.items[i]) {
+      node.remove();
+      vl.nodes.delete(i);
+    }
+  }
+}
+
+/** 让第 i 行滚到可视区中间（打开抽屉时定位当前对比组用） */
+function vlScrollToIndex(i) {
+  const box = vl.box || vlEnsure();
+  if (!box || i < 0) return;
+  const viewH = box.clientHeight || 480;
+  const top = VL_PAD + i * VL_PITCH;
+  const max = Math.max(0, box.scrollHeight - viewH);
+  box.scrollTop = Math.max(0, Math.min(top - (viewH - VL_ROW_H) / 2, max));
+  vlRender(true);
+}
+
+function vlReset(items) {
+  const box = vlEnsure();
+  if (!box) return;
+  for (const node of vl.nodes.values()) node.remove();
+  vl.nodes.clear();
+  vl.items = items;
+  vl.start = -1;
+  vl.end = -1;
+  if (vl.sizer) {
+    const h = items.length ? items.length * VL_PITCH - VL_GAP : 0;
+    vl.sizer.style.height = h + "px";
+  }
+}
+
+/** 鼠标按住拖拽滚动对比组列表（触屏仍走原生滚动） */
+function initPairListDrag() {
+  const box = $("pair-list");
+  if (!box) return;
+  const DRAG_THRESHOLD = 5;
+  let pointerId = null;
+  let startX = 0;
+  let startY = 0;
+  let lastY = 0;
+  let dragging = false;
+  // 一帧只写一次 scrollTop：pointermove 在高刷屏/高回报率鼠标上会成串到来，
+  // 每条同步写一次会让浏览器反复重排，看起来一顿一顿
+  let pendingDy = 0;
+  let rafId = 0;
+
+  const flushScroll = () => {
+    rafId = 0;
+    if (!pendingDy) return;
+    box.scrollTop -= pendingDy;
+    pendingDy = 0;
+  };
+
+  const stopFlush = () => {
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+    if (pendingDy) {
+      box.scrollTop -= pendingDy;
+      pendingDy = 0;
+    }
+  };
+
+  box.addEventListener("pointerdown", (e) => {
+    if (e.pointerType !== "mouse" || e.button !== 0) return;
+    // 点在右侧原生滚动条上时交给浏览器处理
+    const barWidth = box.offsetWidth - box.clientWidth;
+    if (barWidth > 0 && e.clientX >= box.getBoundingClientRect().left + box.clientWidth) {
+      return;
+    }
+    delete box.dataset.suppressClick;
+    pointerId = e.pointerId;
+    startX = e.clientX;
+    startY = e.clientY;
+    lastY = e.clientY;
+    dragging = false;
+    pendingDy = 0;
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  });
+
+  box.addEventListener("pointermove", (e) => {
+    if (e.pointerId !== pointerId) return;
+    const dx = e.clientX - startX;
+    const dy = e.clientY - startY;
+    if (!dragging) {
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+      dragging = true;
+      lastY = startY; // 越过阈值后把整段位移都算上
+      try { box.setPointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+      box.classList.add("dragging");
+    }
+    // 按鼠标位移增量滚动：列表位移与鼠标 Y 轴位移保持 1:1，但合并到下一帧生效
+    pendingDy += e.clientY - lastY;
+    lastY = e.clientY;
+    e.preventDefault();
+    if (!rafId) rafId = requestAnimationFrame(flushScroll);
+  });
+
+  const endDrag = (e) => {
+    if (pointerId === null) return;
+    if (e && e.pointerId !== undefined && e.pointerId !== pointerId) return;
+    const wasDragging = dragging;
+    pointerId = null;
+    dragging = false;
+    stopFlush();
+    box.classList.remove("dragging");
+    if (e && box.hasPointerCapture && box.hasPointerCapture(e.pointerId)) {
+      try { box.releasePointerCapture(e.pointerId); } catch (_) { /* ignore */ }
+    }
+    if (wasDragging) {
+      // 拖拽结束后紧接着的 click 不应切换当前对比组
+      box.dataset.suppressClick = "1";
+      clearTimeout(box._suppressTimer);
+      box._suppressTimer = setTimeout(() => {
+        delete box.dataset.suppressClick;
+      }, 350);
+    }
+    // 拖拽期间攒下的列表变更，松手后补一次
+    if (vl.deferred) {
+      const pending = vl.deferred;
+      vl.deferred = null;
+      renderPairList(pending);
+    }
+  };
+  box.addEventListener("pointerup", endDrag);
+  box.addEventListener("pointercancel", endDrag);
+  box.addEventListener("lostpointercapture", endDrag);
+
+  // capture 阶段拦截，早于单个 pair-item 的点击处理
+  box.addEventListener("click", (e) => {
+    if (box.dataset.suppressClick === "1") {
+      delete box.dataset.suppressClick;
+      e.preventDefault();
+      e.stopPropagation();
+    }
+  }, true);
+
+  // 防止拖动时触发图片/文字的原生拖拽与选中
+  box.addEventListener("dragstart", (e) => e.preventDefault());
+}
+
+/** 列表内容/顺序签名：一致时不重复重建 DOM 和缩略图观察器 */
+function pairListSignature(pairs) {
+  return (pairs || []).map((p) => [
+    p.name,
+    p.has_target ? 1 : 0,
+    p.control_from_input ? 1 : 0,
+    p.control_name || "",
+    p.target_name || "",
+    Math.round((p.control_mtime || 0) * 1000),
+    Math.round((p.target_mtime || 0) * 1000),
+  ].join("\u0001")).join("\u0002");
+}
+
 function renderPairList(pairs) {
   const box = $("pair-list");
+  state.pairListSig = pairListSignature(pairs);
   const q = $("pair-search").value.trim().toLowerCase();
   const filtered = (pairs || []).filter((p) => !q || p.name.toLowerCase().includes(q));
   $("drawer-count").textContent = q
     ? `${filtered.length}/${(pairs || []).length}`
     : String((pairs || []).length);
   if (!filtered.length) {
+    if (vl.sizer) { vl.sizer.remove(); vl.sizer = null; vl.win = null; }
+    for (const node of vl.nodes.values()) node.remove();
+    vl.nodes.clear();
+    vl.items = [];
+    vl.start = -1;
+    vl.end = -1;
+    box.classList.remove("vl");
     box.innerHTML = `<div class="drawer-empty">${q ? "没有匹配的文件名" : "暂无对比图"}</div>`;
     return;
   }
-  const frag = document.createDocumentFragment();
-  for (const p of filtered) {
-    const item = document.createElement("button");
-    item.type = "button";
-    item.className = "pair-item" + (state.viewing && state.viewing.name === p.name ? " active" : "");
-    const inSrc = p.control_from_input
-      ? inputImgURL(p.control_name, p.control_mtime)
-      : imgURL(state.viewer.job, "control", p.control_name, p.control_mtime);
-    const inThumb = p.has_control
-      ? `<span class="thumb in"><img loading="lazy" decoding="async" src="${inSrc}" alt=""></span>`
-      : '<span class="thumb missing">缺</span>';
-    const outThumb = p.has_target
-      ? `<span class="thumb out"><img loading="lazy" decoding="async" src="${imgURL(state.viewer.job, "target", p.target_name, p.target_mtime)}" alt=""></span>`
-      : '<span class="thumb missing">缺</span>';
-    const chipC = p.has_control ? '<span class="chip ok">原✓</span>' : '<span class="chip miss">原缺</span>';
-    const chipT = p.has_target
-      ? '<span class="chip ok">生✓</span>'
-      : `<span class="chip miss">${p.control_from_input ? "未生成" : "生缺"}</span>`;
-    item.innerHTML = `
-      <span class="pair-thumbs">${inThumb}${outThumb}</span>
-      <span class="pair-info">
-        <span class="pair-name" title="${esc(p.name)}">${esc(p.name)}</span>
-        <span class="pair-time">${fmtTime(p.max_mtime, true)}</span>
-        <span class="chips">${chipC}${chipT}</span>
-      </span>`;
-    item.addEventListener("click", () => {
-      renderPair(p);
-      setFollow(false);
-      closeDrawer();
-    });
-    frag.appendChild(item);
+  // 不重置 scrollTop：生成中新出现的组会让签名变化，列表不能因此跳回顶部
+  vlReset(filtered);
+  vlRender(true);
+}
+
+/* ---------------- 删除对比组 ---------------- */
+
+const deletingPairs = new Set();
+
+/** 确认删除后先等这么久再发请求：刚打开的大图可能还在下载，服务端此时
+ *  正读着这个文件，立刻删容易被占用。0 表示不等待 */
+const DELETE_SETTLE_MS = 500;
+
+/** 真正删除一组对比图：输出文件夹里的 control 与 target 文件
+ *  confirmed=true 表示用户已在居中确认框里点过「确认删除」 */
+async function deletePair(pair, node, confirmed = false) {
+  const job = state.viewer.job;
+  if (!job || !pair || deletingPairs.has(pair.name)) return;
+  // 未做二次确认时统一走居中确认框，不再用浏览器原生 confirm
+  if (!confirmed) {
+    openDeleteConfirm(pair);
+    return;
   }
-  box.innerHTML = "";
-  box.appendChild(frag);
+
+  const oldIdx = state.pairs
+    ? state.pairs.findIndex((x) => x.name === pair.name) : -1;
+  const wasViewing = !!(state.viewing && state.viewing.name === pair.name);
+  deletingPairs.add(pair.name);
+  if (node) node.classList.add("deleting");
+  try {
+    // 内置冷却：确认后等半秒再发删除请求，让浏览器把正在收的图片读完，
+    // 服务端的读句柄也就释放了，删起来基本不会撞「文件被占用」
+    if (DELETE_SETTLE_MS > 0) {
+      toast("稍候删除…", "info", 700);
+      await new Promise((r) => setTimeout(r, DELETE_SETTLE_MS));
+      if (state.viewer.job !== job) return;
+    }
+    let d = await postJSON("/api/pair/delete",
+      { job, name: pair.name }, 15000);
+    // 图片正被读取（刚打开的大图还没传完、缩略图还在解码）时后端已经退避
+    // 重试过一轮，这里再等一会儿补两次，用户不必自己反复点删除
+    let retried = 0;
+    while (!d.ok && d.busy && retried < 2 && state.viewer.job === job) {
+      retried += 1;
+      toast(retried === 1 ? "图片还在读取，稍后自动重试删除…" : "再等一会儿重试删除…",
+        "warn", 2400);
+      await new Promise((r) => setTimeout(r, 900 + retried * 500));
+      if (state.viewer.job !== job) break;
+      d = await postJSON("/api/pair/delete", { job, name: pair.name }, 15000);
+    }
+    const partly = (d.deleted || []).length > 0;
+    if (!d.ok) {
+      if (partly) {
+        // 有的文件已经删掉了（常见是 target 删掉、control 正被读取）：先刷新
+        // 让界面反映真实状态，再按一次删除就能清干净
+        state.prioritySig = "";
+        const fresh = await ensurePairs(true);
+        if (state.viewer.job === job) {
+          if (state.drawerOpen) renderPairList(fresh);
+          updateNavFromCache();
+          updateRequeueButton();
+        }
+      }
+      toast(d.error || "删除失败", partly ? "warn" : "err", 7000);
+      return;
+    }
+    toast(`已删除「${pair.name}」`, "ok", 5000);
+    // 待执行项可能被一并清理，让下一次轮询重画
+    state.prioritySig = "";
+    const pairs = await ensurePairs(true);
+    if (state.viewer.job !== job) return;
+    if (state.drawerOpen) renderPairList(pairs);
+    if (!wasViewing) {
+      updateNavFromCache();
+      return;
+    }
+    state.lastPairKey = "";
+    if (pairs.length) {
+      const i = Math.max(0, Math.min(
+        oldIdx < 0 ? pairs.length - 1 : oldIdx, pairs.length - 1));
+      renderPair(pairs[i], { flash: false });
+      updateNavFromCache();
+    } else {
+      renderEmpty("这一组已删除，目录里没有其他对比图");
+      updateNavButtons([], -1);
+      updateRequeueButton();
+    }
+    pollStatusNow();
+  } catch (e) {
+    toast("删除失败（连接中断）", "err", 6000);
+  } finally {
+    deletingPairs.delete(pair.name);
+    if (node) node.classList.remove("deleting");
+  }
+}
+
+/* ---------------- 键盘删除（居中强制确认） ---------------- */
+
+/** 弹窗缩略图：加载完再去掉棋盘占位，失败就隐藏，避免出现破图图标 */
+function setDelThumb(img, src) {
+  img.classList.remove("broken");
+  img.onload = () => img.classList.remove("broken");
+  img.onerror = () => img.classList.add("broken");
+  if (src) img.src = src;
+  else img.removeAttribute("src");
+}
+
+/** 打开居中的删除确认框。不自动关闭：只有点按钮或方向键切图才会消失 */
+function openDeleteConfirm(pair) {
+  if (!pair || !state.viewer.job) return;
+  if (state.delAsk && state.delAsk.name === pair.name) return;
+  if (state.reqAsk) closeRequeueConfirm();   // 两个确认框互斥
+  state.delAsk = pair;
+  state.delFocus = document.activeElement;
+  $("del-name").textContent = pair.name;
+  // 缩略图与控制台列表同源，确认时能直接看清是哪两张图
+  setDelThumb($("del-img-control"), pair.control_name
+    ? thumbURL(state.viewer.job, "control", pair.control_name, pair.control_mtime, 360)
+    : "");
+  setDelThumb($("del-img-target"), pair.target_name
+    ? thumbURL(state.viewer.job, "target", pair.target_name, pair.target_mtime, 360)
+    : "");
+  const rows = [];
+  if (pair.control_name) rows.push(["control", pair.control_name]);
+  if (pair.target_name) rows.push(["target", pair.target_name]);
+  $("del-files").innerHTML = rows.map(([side, name]) =>
+    `<li><b>${side}</b><span title="${esc(name)}">${esc(name)}</span></li>`
+  ).join("");
+  $("del-modal").classList.remove("hidden");
+  updateScrim();
+  // 焦点落在「取消」上：进页面就回车不会误删
+  requestAnimationFrame(() => {
+    if (state.delAsk) $("btn-del-cancel").focus();
+  });
+}
+
+function closeDeleteConfirm() {
+  if (!state.delAsk) return;
+  state.delAsk = null;
+  $("del-modal").classList.add("hidden");
+  updateScrim();
+  const back = state.delFocus;
+  state.delFocus = null;
+  if (back && back.isConnected && typeof back.focus === "function") {
+    try { back.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+  }
+}
+
+function confirmDeletePrompt() {
+  const pair = state.delAsk;
+  if (!pair) return;
+  closeDeleteConfirm();
+  const node = [...document.querySelectorAll("#pair-list .pair-item")]
+    .find((r) => r.dataset.name === pair.name) || null;
+  deletePair(pair, node, true);
+}
+
+/** Backspace：第一次弹居中确认框，弹窗期间再按一次才真删 */
+function armDeleteCurrent() {
+  if (state.delAsk) {
+    confirmDeletePrompt();
+    return;
+  }
+  const pair = state.viewing;
+  if (!state.viewer.job) return toast("请先选择对比图目录", "warn");
+  if (!pair) return toast("当前没有可删除的对比组", "warn");
+  if (deletingPairs.has(pair.name)) return toast("这一对正在删除", "warn");
+  openDeleteConfirm(pair);
 }
 
 /* ---------------- 浏览目录 / 任务文件夹 ---------------- */
@@ -1640,9 +2784,11 @@ function setViewerRoot(root, job, manual) {
   state.viewer.job = job || "";
   state.viewer.manual = !!manual;
   state.pairs = null;
+  state.pairsRaw = null;
   state.pairsJob = null;
   state.viewing = null;
   state.lastPairKey = "";
+  state.pairListSig = "";
   updateBrowseUI();
 }
 
@@ -1674,7 +2820,6 @@ function updateBrowseUI() {
 }
 
 async function persistViewer() {
-  if (!state.localClient) return; // 远程模式不写入共享的对比浏览设置
   try {
     await postJSON("/api/save", {
       root: state.viewer.root,
@@ -1686,7 +2831,6 @@ async function persistViewer() {
 }
 
 async function loadJobs(prefer, { quiet = false } = {}) {
-  if (!state.localClient) return; // 远程模式不扫描历史任务目录
   const root = state.viewer.root;
   let jobs = [];
   if (root) {
@@ -1743,6 +2887,7 @@ async function loadJobs(prefer, { quiet = false } = {}) {
   state.viewer.job = pick;
   updateBrowseUI();
   state.pairs = null;
+  state.pairsRaw = null;
   state.pairsJob = null;
   state.viewing = null;
   state.lastPairKey = "";
@@ -2073,6 +3218,8 @@ function openSemi(d) {
       $("semi-cap-in").textContent = `原图 · ${result.control_name}`;
       figIn.classList.remove("hidden");
       loadImage(imgIn, imgURL(outputFolder, "control", result.control_name, result.control_mtime), {
+        widths: previewWidths("control"),
+        stream: !state.localClient,
         onLoad: () => figIn.classList.remove("hidden"),
         onFail: () => figIn.classList.add("hidden"),
       });
@@ -2084,6 +3231,10 @@ function openSemi(d) {
     $("semi-cap-out").textContent = `生成图 · ${result.output_name}`;
     figOut.classList.remove("hidden");
     loadImage(imgOut, imgURL(outputFolder, "target", result.output_name, result.output_mtime), {
+      widths: previewWidths("target"),
+      timeout: IMG_LOAD_TIMEOUT_TARGET,
+      stream: !state.localClient,
+      idleTimeout: IMG_STREAM_IDLE_TARGET,
       onLoad: () => figOut.classList.remove("hidden"),
       onFail: () => figOut.classList.add("hidden"),
     });
@@ -2110,6 +3261,7 @@ function openSemi(d) {
     nextImg.classList.remove("hidden");
     $("semi-next-empty").classList.add("hidden");
     loadImage(nextImg, inputImgURL(nextFile, semi.next_mtime), {
+      stream: !state.localClient,
       onLoad: () => {
         nextImg.classList.remove("hidden");
         $("semi-next-empty").classList.add("hidden");
@@ -2236,7 +3388,7 @@ function toggleSidebar() {
 function updateScrim() {
   const any = state.sidebarOpen || state.drawerOpen;
   $("scrim").classList.toggle("show", any);
-  document.body.classList.toggle("modal-open", any || state.dirOpen || !!state.semiToken);
+  document.body.classList.toggle("modal-open", any || state.dirOpen || !!state.semiToken || !!state.delAsk || !!state.reqAsk);
 }
 
 function toggleImmersive(force) {
@@ -2617,8 +3769,11 @@ function bindEvents() {
     renderPairList(pairs);
   });
   $("pair-search").addEventListener("input", () => {
+    const box = $("pair-list");
+    if (box) box.scrollTop = 0;
     renderPairList(state.pairs || []);
   });
+  initPairListDrag();
   // 对比组缩略图保持懒加载：只对已出现在列表里的失败图片自动重试
   $("pair-list").addEventListener("error", (e) => {
     const img = e.target;
@@ -2627,10 +3782,13 @@ function bindEvents() {
     if (tries >= 4) return;
     img.dataset.retryTries = String(tries + 1);
     const delay = Math.min(1500 * Math.pow(2, tries), 12000);
+    // 重试时逐级缩小：链路很慢时 6KB 也可能传不完，96px 一般就够了
+    const THUMB_RETRY_WIDTHS = [192, 160, 128, 96];
     setTimeout(() => {
       try {
         const u = new URL(img.getAttribute("src") || img.src, location.href);
         u.searchParams.set("retry", img.dataset.retryTries);
+        u.searchParams.set("w", String(THUMB_RETRY_WIDTHS[Math.min(tries, 3)]));
         u.searchParams.set("_", String(Date.now()));
         img.src = u.href;
         console.info(`[缩略图重试] 第 ${img.dataset.retryTries}/4 次`, img.src);
@@ -2728,31 +3886,44 @@ function bindEvents() {
   $("btn-next").addEventListener("click", () => navigate(1));
   $("edge-prev").addEventListener("click", () => navigate(-1));
   $("edge-next").addEventListener("click", () => navigate(1));
+  // 按钮与空格走同一个入口：先弹居中的两次确认框，再执行
+  $("btn-requeue").addEventListener("click", () => openRequeueConfirm(state.viewing));
+  $("priority-items").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-priority-remove]");
+    if (!btn) return;
+    removePriorityItem(btn.dataset.priorityRemove);
+  });
+  $("btn-priority-clear").addEventListener("click", clearPriority);
+  // 刷新按钮：刷新数据 + 主动跳到最新一张（这是唯一会跳到最新的入口）
   $("btn-pairs-refresh").addEventListener("click", async () => {
     if (!state.viewer.job) return toast("请先选择对比图目录", "err");
-    await refreshPairState(true);
-    ensurePairs(true);
-    updateNavFromCache();
+    const before = state.viewing ? state.viewing.name : "";
+    await refreshPairState(true);  // 只刷新数据，不动浏览位置
+    const latest = await jumpToLatest();
+    if (!latest) return toast("目录里还没有对比图", "warn", 2400);
+    const atLatest = latest.name === before;
+    toast(atLatest ? "已是最新一张" : `已跳到最新：${latest.name}`,
+      atLatest ? "warn" : "ok", 2200);
   });
   $("chk-follow").addEventListener("change", () => {
-    state.follow = $("chk-follow").checked;
-    if (state.follow) {
-      state.lastPairKey = "";
-      refreshPairState(true);
-      ensurePairs(true);
-    }
+    // 勾选 = 列表按生成时间排序；取消 = 固定（哈希）浏览顺序。
+    // 只切列表口径，当前看的那一组不换，也不跳最新。
+    setOrderMode($("chk-follow").checked);
   });
   $("sel-job").addEventListener("change", async () => {
     state.viewer.job = $("sel-job").value || "";
     updateBrowseUI();
     state.pairs = null;
+    state.pairsRaw = null;
     state.pairsJob = null;
     state.viewing = null;
     state.lastPairKey = "";
+    state.pairListSig = "";
     persistViewer();
     await refreshPairState(true);
     await ensurePairs(true);
     updateNavFromCache();
+    if (state.drawerOpen) renderPairList(state.pairs || []);
   });
   $("btn-jobs-refresh").addEventListener("click", () => loadJobs(state.viewer.job));
   $("btn-choose-root").addEventListener("click", () => openDirModal("browse"));
@@ -2800,6 +3971,20 @@ function bindEvents() {
     if (e.target === $("dir-modal")) closeDirModal();
   });
 
+  // 删除确认框
+  $("btn-del-ok").addEventListener("click", () => confirmDeletePrompt());
+  $("btn-del-cancel").addEventListener("click", () => {
+    closeDeleteConfirm();
+    toast("已取消删除", "warn", 2600);
+  });
+
+  // 重生成确认框
+  $("btn-req-ok").addEventListener("click", () => confirmRequeuePrompt());
+  $("btn-req-cancel").addEventListener("click", () => {
+    closeRequeueConfirm();
+    toast("已取消重生成", "warn", 2400);
+  });
+
   // 半自动
   $("btn-semi-retry").addEventListener("click", () => semiDecide("retry"));
   $("btn-semi-next").addEventListener("click", () => semiDecide("next"));
@@ -2808,6 +3993,78 @@ function bindEvents() {
   // 键盘
   document.addEventListener("keydown", (e) => {
     if (e.isComposing || e.defaultPrevented) return;
+
+    // 只处理当前前台页面收到的按键：
+    // 切到别的标签页/窗口时浏览器不会把 keydown 派发到这里，
+    // 这里再兜一道（后台标签页、失焦窗口），避免在别处按删除键误删图
+    if (!document.hasFocus() || document.visibilityState === "hidden") return;
+
+    // 删除确认框打开时独占键盘：只有 确定 / 取消 / ↑↓ 切图 能让它消失，
+    // 其它按键一律吞掉，不会透传到下面的切图、沉浸、抽屉等快捷键
+    if (state.delAsk) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeDeleteConfirm();
+        toast("已取消删除", "warn", 2600);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Backspace") {
+        e.preventDefault();
+        if (!e.repeat) confirmDeletePrompt();
+        return;
+      }
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        closeDeleteConfirm();
+        const now = Date.now();
+        if (now - state.navLast < 140) return;
+        state.navLast = now;
+        navigate(e.key === "ArrowUp" ? -1 : 1);
+        return;
+      }
+      // Tab 只在「取消 / 确认删除」之间循环，焦点不会跑到弹窗背后的界面
+      if (e.key === "Tab" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        const cur = document.activeElement && document.activeElement.id;
+        $(cur === "btn-del-cancel" ? "btn-del-ok" : "btn-del-cancel").focus();
+        return;
+      }
+      e.preventDefault();
+      return;
+    }
+
+    // 重生成确认框：同样独占键盘，只有 确定 / 取消 / ↑↓ 切图 能让它消失
+    if (state.reqAsk) {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeRequeueConfirm();
+        toast("已取消重生成", "warn", 2400);
+        return;
+      }
+      if (e.key === " " || e.code === "Space" || e.key === "Enter") {
+        e.preventDefault();
+        if (!e.repeat) confirmRequeuePrompt();
+        return;
+      }
+      if (e.key === "ArrowUp" || e.key === "ArrowDown") {
+        e.preventDefault();
+        closeRequeueConfirm();
+        const now = Date.now();
+        if (now - state.navLast < 140) return;
+        state.navLast = now;
+        navigate(e.key === "ArrowUp" ? -1 : 1);
+        return;
+      }
+      // Tab 只在「取消 / 确认重生成」之间循环
+      if (e.key === "Tab" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        const cur = document.activeElement && document.activeElement.id;
+        $(cur === "btn-req-cancel" ? "btn-req-ok" : "btn-req-cancel").focus();
+        return;
+      }
+      e.preventDefault();
+      return;
+    }
 
     // 全屏预览打开时只响应 Esc，避免 Tab / 方向键误触其他功能
     if (state.lightboxOpen) {
@@ -2840,9 +4097,23 @@ function bindEvents() {
       return;
     }
 
-    // ↑ / ↓ 切换上一对 / 下一对（远程省流模式不支持逐对浏览）
+    // 空格：弹出重生成确认框（第一次按弹窗，弹窗里再按一次空格才执行），
+    // 兼作「重生成」按钮的快捷键；输入框/抽屉/弹窗里不接管
+    if ((e.key === " " || e.code === "Space")
+        && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
+        && !isEditable(e.target)
+        && !state.dirOpen && !state.semiToken && !state.drawerOpen) {
+      // 阻止页面滚动，也阻止「空格点击聚焦中的按钮」造成双触发
+      e.preventDefault();
+      if (e.repeat) return;   // 长按连发不算确认，防误触
+      const blocked = requeueBlockedReason();
+      if (blocked) return toast(blocked, "warn");
+      openRequeueConfirm(state.viewing);
+      return;
+    }
+
+    // ↑ / ↓ 切换上一对 / 下一对
     if ((e.key === "ArrowUp" || e.key === "ArrowDown")
-        && state.localClient
         && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
         && !isEditable(e.target)
         && !state.dirOpen && !state.semiToken && !state.drawerOpen) {
@@ -2854,6 +4125,18 @@ function bindEvents() {
       if (now - state.navLast < 140) return;
       state.navLast = now;
       navigate(e.key === "ArrowUp" ? -1 : 1);
+      return;
+    }
+
+    // Backspace 删除当前对比组：弹出居中确认框，确认后才真删
+    // （输入框/弹窗/抽屉内不接管，避免删字或误删别的行；
+    //   长按连发的 repeat 事件不算确认，防止按住不放直接删掉）
+    if (e.key === "Backspace"
+        && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
+        && !isEditable(e.target)
+        && !state.dirOpen && !state.semiToken && !state.drawerOpen) {
+      e.preventDefault();
+      if (!e.repeat) armDeleteCurrent();
       return;
     }
 
