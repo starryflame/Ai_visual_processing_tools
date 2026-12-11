@@ -55,6 +55,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import shutil
 import socket
 import string
@@ -291,13 +292,16 @@ def _json_body():
 
 
 def compute_resume_index(input_folder, output_folder, shuffle=False):
-    """扫描输出文件夹的 target/，计算第一个尚未生成的输入索引。
+    """扫描输出文件夹的 target/，算继续执行该从哪一张开始。
 
     判定规则：
     - 输入顺序与批处理完全一致（含固定乱序）；
     - target/ 中存在同名主文件名（stem）+ 图片扩展名、且大小 > 0 的文件，
       视为该输入已生成；
-    - 返回第一个缺失的位置。从该位置继续执行，后面的缺口也会被依次补齐。
+    - 续跑位置取「已生成的最后一张之后」（last_processed_index + 1），
+      而不是第一个缺口。输出文件夹里的缺口通常是用户主动删掉的组，
+      从最早那个缺口重新开始会把中间几千张已生成的图全部重做一遍；
+    - 缺口数量单独报出来（gaps / first_missing），前端只提示不改变位置。
 
     只读操作，不创建/修改任何文件。
     """
@@ -305,7 +309,8 @@ def compute_resume_index(input_folder, output_folder, shuffle=False):
     base = {
         "ok": False, "total": len(images), "processed": 0, "index": 0,
         "all_done": False, "first_missing": "", "last_processed": "",
-        "last_processed_index": -1,
+        "last_processed_index": -1, "gaps": 0, "gap_indexes": [],
+        "at_end": False,
     }
     if not images:
         base["error"] = "输入文件夹中没有图片"
@@ -331,24 +336,37 @@ def compute_resume_index(input_folder, output_folder, shuffle=False):
         except OSError:
             pass
 
+    total = len(images)
     processed = 0
     last_index = -1
-    first_missing = len(images)
+    gap_indexes = []
     for i, name in enumerate(images):
         if Path(name).stem.lower() in stems:
             processed += 1
             last_index = i
-        elif first_missing == len(images):
-            first_missing = i
+        else:
+            gap_indexes.append(i)
 
-    all_done = first_missing >= len(images)
+    # 续跑位置 = 已生成的最后一张之后；输出里的缺口多半是用户主动删掉的组，
+    # 不能拿最早那个缺口当起点（会把中间上千张重做）
+    resume = last_index + 1
+    all_done = processed >= total
+    at_end = (not all_done) and resume >= total
+    # 续跑位置之前的缺口这一轮不会被处理（用户删掉的组），单独报出来
+    skipped = [i for i in gap_indexes if i < resume]
     return {
         "ok": True,
-        "total": len(images),
+        "total": total,
         "processed": processed,
-        "index": len(images) if all_done else first_missing,
+        "index": min(resume, total),
         "all_done": all_done,
-        "first_missing": "" if all_done else images[first_missing],
+        "at_end": at_end,
+        "first_missing": images[gap_indexes[0]] if gap_indexes else "",
+        "first_missing_index": gap_indexes[0] if gap_indexes else -1,
+        "gaps": len(gap_indexes),
+        "skipped": len(skipped),
+        # 缺口最多报 20 个，够前端提示用了
+        "gap_indexes": skipped[:20],
         "last_processed": images[last_index] if last_index >= 0 else "",
         "last_processed_index": last_index,
     }
@@ -2479,48 +2497,43 @@ def _same_path(a, b):
         return False
 
 
-def _clean_extra_dirs(value):
-    """清洗临时添加的对比目录列表：只保留非空字符串并去重。"""
-    if not isinstance(value, list):
-        return []
-    out = []
-    seen = set()
-    for item in value:
-        if not isinstance(item, str):
-            continue
-        p = item.strip()
-        if not p:
-            continue
-        key = p.rstrip("\\/").lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        out.append(p)
-    return out[:30]
+def _norm_folder_path(p):
+    """统一用反斜杠存目录，避免拖拽/手输混出 C:/a\\b 这种写法。"""
+    p = (p or "").strip()
+    if not p:
+        return ""
+    if os.name == "nt" and (re.match(r"^[A-Za-z]:[/\\]", p) or p.startswith("\\\\")):
+        p = p.replace("/", "\\")
+    return p.rstrip("\\/")
 
 
 def load_viewer_settings():
+    """读取浏览设置。
+
+    新版只有两项：mode = output / custom，custom = 用户指定的目录。
+    旧版文件（root / job / manual / extras）在这里一次性迁移过来：
+    manual=True 视为自定义目录，路径取旧 root。
+    """
     data = read_json(VIEWER_STATE_FILE, {})
     if not isinstance(data, dict):
         data = {}
-    return {
-        "root": data.get("root", "") if isinstance(data.get("root"), str) else "",
-        "job": data.get("job", "") if isinstance(data.get("job"), str) else "",
-        "manual": bool(data.get("manual", False)),
-        "extras": _clean_extra_dirs(data.get("extras")),
-    }
+    mode = data.get("mode")
+    if mode not in ("output", "custom"):
+        mode = "custom" if data.get("manual") else "output"
+    custom = data.get("custom")
+    if not isinstance(custom, str):
+        custom = ""
+    custom = custom.strip()
+    if not custom and mode == "custom" and isinstance(data.get("root"), str):
+        custom = data["root"].strip()
+    return {"mode": mode, "custom": _norm_folder_path(custom)}
 
 
-def save_viewer_settings(root, job, manual=True, extras=None):
-    if extras is None:
-        extras = load_viewer_settings()["extras"]
+def save_viewer_settings(mode, custom=""):
+    mode = "custom" if mode == "custom" else "output"
+    custom = _norm_folder_path(custom)
     try:
-        atomic_write_json(VIEWER_STATE_FILE, {
-            "root": root,
-            "job": job,
-            "manual": manual,
-            "extras": _clean_extra_dirs(extras),
-        })
+        atomic_write_json(VIEWER_STATE_FILE, {"mode": mode, "custom": custom})
         return True
     except OSError:
         return False
@@ -2538,27 +2551,25 @@ def detect_output_folder():
 def resolve_viewer_settings():
     cur = load_viewer_settings()
     auto = detect_output_folder()
-    if auto and (not cur["manual"] or not Path(cur["root"]).is_dir()):
-        # 正在查看手动添加的临时目录时，保持当前选择，不被自动跟随覆盖
-        watching_extra = bool(cur["job"]) and Path(cur["job"]).is_dir() and any(
-            cur["job"].rstrip("\\/").lower() == e.rstrip("\\/").lower()
-            for e in cur["extras"])
-        if watching_extra:
-            return {
-                "root": cur["root"],
-                "job": cur["job"],
-                "manual": False,
-                "detected": auto,
-                "extras": cur["extras"],
-            }
-        return {"root": auto, "job": auto, "manual": False,
-                "detected": auto, "extras": cur["extras"]}
+    # 自定义模式但没存路径（异常残留）：退回输出模式，别留个空浏览目标
+    if cur["mode"] == "custom" and cur["custom"]:
+        path = cur["custom"]
+        return {
+            "mode": "custom",
+            "custom": path,
+            "root": path,
+            "job": path,
+            "detected": auto,
+            "exists": bool(path) and Path(path).is_dir(),
+        }
+    # 输出模式：始终跟着当前输出文件夹
     return {
-        "root": cur["root"],
-        "job": cur["job"],
-        "manual": cur["manual"],
+        "mode": "output",
+        "custom": cur["custom"],
+        "root": auto,
+        "job": auto,
         "detected": auto,
-        "extras": cur["extras"],
+        "exists": bool(auto),
     }
 
 
@@ -2742,7 +2753,8 @@ def api_resume_index():
         shuffle=bool(s.get("shuffle_order")))
     if not result.get("ok"):
         return jsonify(result)
-    if not result["all_done"]:
+    # 后面都已生成、只剩中间缺口时不动索引：存下来会变成越界的 start_index
+    if not result["all_done"] and not result["at_end"]:
         try:
             STORE.update({"start_index": result["index"]}, save=True)
         except OSError as e:
@@ -2935,13 +2947,11 @@ def api_save():
     data = _json_body()
     if data is None:
         return jsonify(ok=False, error="需要 JSON 请求"), 415
-    root = data.get("root", "")
-    job = data.get("job", "")
-    manual = bool(data.get("manual", True))
-    extras = data.get("extras")
-    if not isinstance(extras, list):
-        extras = None  # 未提供时保留磁盘上已有的临时目录列表
-    return jsonify(ok=save_viewer_settings(root, job, manual, extras))
+    mode = "custom" if str(data.get("mode") or "") == "custom" else "output"
+    custom = data.get("custom")
+    if not isinstance(custom, str):
+        custom = ""
+    return jsonify(ok=save_viewer_settings(mode, custom))
 
 
 @app.route("/api/autodetect")
@@ -3068,6 +3078,115 @@ def api_jobs():
         if not jobs:
             jobs.append(str(rp))
     return jsonify(ok=True, root=root, jobs=jobs, is_job=is_job)
+
+
+_FOLDER_SCAN_BUDGET = 3000
+
+
+def _folder_hits(name, shallow, deep, budget=_FOLDER_SCAN_BUDGET):
+    """在给定目录里找名为 name 的子目录，返回 [(绝对路径, 修改时间)]。
+
+    shallow 只看一级（base/name）；deep 再多看一层（base/sub/name），
+    用来覆盖「同名文件夹放在某个项目目录下」的常见情况。
+    """
+    low = name.lower()
+    hits, seen = [], set()
+
+    def add(p):
+        try:
+            ap = os.path.abspath(p)
+        except OSError:
+            return
+        key = os.path.normcase(ap)
+        if key in seen or not os.path.isdir(ap):
+            return
+        seen.add(key)
+        try:
+            mt = os.stat(ap).st_mtime
+        except OSError:
+            mt = 0.0
+        hits.append((ap, mt))
+
+    for base in shallow:
+        add(os.path.join(base, name))
+
+    scanned = 0
+    for base in deep:
+        try:
+            subs = [e.path for e in os.scandir(base) if e.is_dir()]
+        except OSError:
+            continue
+        for sub in subs:
+            scanned += 1
+            if scanned > budget:
+                return hits
+            if os.path.basename(sub).lower() == low:
+                add(sub)
+            else:
+                add(os.path.join(sub, name))
+    return hits
+
+
+@app.route("/api/resolve-folder")
+def api_resolve_folder():
+    """把拖进输入框的文件夹名解析成完整路径。
+
+    浏览器出于安全不向网页暴露拖入项的绝对路径，只给文件夹名。这里在
+    本机几个合理位置按名字找同名目录，找到就回填；找不到就让用户手动
+    粘贴路径或点「浏览」，不会乱猜。
+    """
+    name = (request.args.get("name") or "").strip().strip('"')
+    hint = (request.args.get("hint") or "").strip().strip('"')
+    if not name:
+        return jsonify(ok=False, error="缺少文件夹名")
+    # 传进来的已经是完整路径时直接返回（前端遇到 file:// 时会走这条）
+    if os.path.isabs(name) and os.path.isdir(name):
+        return jsonify(ok=True, path=os.path.abspath(name),
+                       matches=1, multiple=False)
+    if name in (".", "..") or any(c in name for c in '\\/:*?"<>|'):
+        return jsonify(ok=False, error="文件夹名无效")
+
+    shallow, deep, seen = [], [], set()
+
+    def add_base(p, is_deep):
+        if not isinstance(p, str) or not p.strip():
+            return
+        try:
+            ap = os.path.abspath(p.strip())
+        except OSError:
+            return
+        if not os.path.isdir(ap):
+            return
+        key = os.path.normcase(ap)
+        if key in seen:
+            return
+        seen.add(key)
+        (deep if is_deep else shallow).append(ap)
+
+    add_base(hint, True)
+    if hint:
+        add_base(os.path.dirname(hint), True)
+    settings = STORE.get()
+    for key in ("output_folder", "input_folder"):
+        p = (settings.get(key) or "").strip()
+        if p:
+            add_base(os.path.dirname(p), True)
+    home = os.path.expanduser("~")
+    add_base(home, True)
+    for sub in ("Desktop", "Documents", "Downloads", "桌面", "文档", "下载"):
+        add_base(os.path.join(home, sub), False)
+    for letter in string.ascii_uppercase:
+        root = letter + ":" + os.sep
+        if os.path.exists(root):
+            add_base(root, False)
+
+    hits = _folder_hits(name, shallow, deep)
+    hits.sort(key=lambda it: it[1], reverse=True)
+    if not hits:
+        return jsonify(ok=False, error="没有找到同名文件夹")
+    return jsonify(ok=True, path=hits[0][0], matches=len(hits),
+                   multiple=len(hits) > 1,
+                   candidates=[p for p, _ in hits[:5]])
 
 
 @app.route("/api/state")

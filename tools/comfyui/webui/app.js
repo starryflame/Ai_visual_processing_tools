@@ -7,15 +7,15 @@
 const $ = (id) => document.getElementById(id);
 
 // 用于确认浏览器实际加载到的是哪一版前端（排查缓存问题）
-const A2R_BUILD = "2026-12-11-order-mode-18";
-console.info(`[漫转写实] 前端已加载 ${A2R_BUILD} · 勾选框只切换列表顺序，仅刷新按钮跳最新`);
+const A2R_BUILD = "2026-12-11-resume-forward-21";
+console.info(`[漫转写实] 前端已加载 ${A2R_BUILD} · 自动定位改为从最后进度往后继续，缺口不重做`);
 
 const state = {
   config: null,
   settings: null,
   localClient: true,
-  viewer: { root: "", job: "", manual: false, detected: "", extras: [] },
-  jobs: [],
+  // 浏览目标：mode = output（跟输出文件夹）/ custom（用户指定的文件夹）
+  viewer: { mode: "output", custom: "", root: "", job: "", detected: "" },
   pairState: null,
   pairs: null,
   // 服务端给的原始顺序（固定/哈希浏览顺序），切换排序模式时据此重排
@@ -27,6 +27,12 @@ const state = {
   // true = 按生成时间排序，false = 服务端固定（哈希）顺序。
   // 只影响列表口径，不会自动跟随/跳到最新。
   timeOrder: true,
+  // 即时预览：新图出现时把最新一张覆盖显示在当前画面，导航坐标不动
+  livePreview: false,
+  // 正在被覆盖显示的最新组名字（空 = 没有覆盖）
+  overlayName: "",
+  // 导航坐标：覆盖显示时仍是「之前看的那张」，上下键以它为准
+  anchor: null,
   autoResumeBusy: false,
   phase: "idle",
   prevPhase: "idle",
@@ -538,6 +544,7 @@ function isEditable(el) {
 
 async function boot() {
   restoreOrderPref();    // 先恢复排序选择，再启动轮询，首次扫描就按对的顺序
+  restoreLivePref();     // 即时预览开关（默认关闭）
   initImageZoom();
   initLightbox();
   bindEvents();
@@ -575,8 +582,14 @@ async function boot() {
 function applyConfig(cfg) {
   state.config = cfg;
   state.localClient = cfg.local_client !== false;
-  state.viewer = cfg.viewer || { root: "", job: "", manual: false, detected: "", extras: [] };
-  if (!Array.isArray(state.viewer.extras)) state.viewer.extras = [];
+  const v = cfg.viewer || {};
+  state.viewer = {
+    mode: v.mode === "custom" ? "custom" : "output",
+    custom: typeof v.custom === "string" ? v.custom : "",
+    root: typeof v.root === "string" ? v.root : "",
+    job: typeof v.job === "string" ? v.job : "",
+    detected: typeof v.detected === "string" ? v.detected : "",
+  };
   state.serverEpoch = cfg.server_epoch;
 
   // 远程访问与本机功能一致，仅保留一个「远程」标识方便区分来源
@@ -610,13 +623,9 @@ function applyConfig(cfg) {
   renderPresets("main");
   if (state.semiToken) renderPresets("semi");
 
+  // 浏览目标：输出模式直接跟输出文件夹；自定义模式用记住的路径
   updateBrowseUI();
-  if (state.viewer.job || state.viewer.root || state.localClient) {
-    loadJobs(state.viewer.job || "", { quiet: true });
-  } else {
-    // 远程首次进入且没有浏览设置：直接按自动识别的输出目录拉取对比组
-    refreshPairState(true);
-  }
+  applyBrowseTarget({ persist: false });
   refreshInputCount();
   initLogEmpty();
   setSaveState(`已载入上次参数 · ${fmtClock(new Date())}`);
@@ -895,8 +904,21 @@ async function autoResumeIndex() {
       shuffle_order: $("chk-shuffle").checked,
     }, 120000);
     if (!d.ok) return toast(d.error || "扫描失败", "err", 6000);
+    const skipped = Number(d.skipped) || 0;
+    const skipNote = skipped > 0
+      ? `；进度之前有 ${skipped} 张缺口（索引 ${d.gap_indexes.join("、")}`
+        + `${skipped > 20 ? " …" : ""}）不会自动重做`
+      : "";
     if (d.all_done) {
       toast(`输出文件夹里 ${d.total} 张已全部生成，无需续跑`, "info", 6000);
+      return;
+    }
+    if (d.at_end) {
+      // 后面都已生成，只剩中间缺口：不能把索引指过去（会把后面的重做一遍）
+      toast(`后续已全部生成，只剩中间 ${Number(d.gaps)} 张缺口`
+        + `（最早索引 ${d.first_missing_index}）；起始索引保持不变。`
+        + `确实要补这些缺口，就手动把起始索引设成 ${d.first_missing_index}`,
+        "warn", 9000);
       return;
     }
     $("start-index").value = d.index;
@@ -905,7 +927,7 @@ async function autoResumeIndex() {
     if (d.settings) mergeServerMeta(d.settings);
     updateFolderHints();
     toast(`已完成 ${d.processed}/${d.total} 张，已填入第 ${d.index + 1} 张`
-      + `（索引 ${d.index}）`, "ok", 6000);
+      + `（索引 ${d.index}）${skipNote}`, "ok", 6500);
   } catch (e) {
     toast("扫描失败（连接中断）", "err", 6000);
   } finally {
@@ -966,10 +988,11 @@ async function startRun() {
     state.lastPairKey = "";
     state.semiToken = null;
     toast("已开始处理", "ok");
-    if (!state.viewer.manual && s.output_folder) {
-      setViewerRoot(s.output_folder, s.output_folder, false);
-      persistViewer();
-      loadJobs(s.output_folder, { quiet: true });
+    // 输出模式：开始处理时把浏览目标对齐到这次的输出文件夹；
+    // 自定义模式不动，继续看用户指定的那个文件夹。
+    if (s.output_folder) {
+      $("out-folder").value = s.output_folder;
+      if (browseMode() === "output") await applyBrowseTarget();
     }
     await syncAfterRunStart();
     pollComfy();
@@ -1515,15 +1538,27 @@ async function refreshPairState(force = false) {
     // 排序模式（时间序 / 固定序）只决定列表与上下切图的顺序；
     // 两种模式都不会自动跟随或跳到最新——只有用户主动点「刷新」按钮才跳。
     const latest = d.latest;
+    let latestChanged = false;
     if (latest) {
       const key = `${latest.name}@${Math.round(latest.max_mtime || 0)}`;
       if (key !== state.lastPairKey) {
         state.lastPairKey = key;
         listDirty = true;
+        latestChanged = true;
       }
     } else if (state.lastPairKey) {
       state.lastPairKey = "";
       listDirty = true;
+      latestChanged = true;
+    }
+
+    // 即时预览（开关开启）：最新一张有变化时，把画面覆盖成它，
+    // 但导航坐标仍停在原先看的那张——按 ↑↓ 还是从旧坐标的相邻切。
+    if (state.livePreview && latestChanged && latest && state.viewing
+        && state.viewing.name !== latest.name
+        && !isPairPending(state.viewing.name)) {
+      await showLatestOverlay(latest);
+      if (jobNow !== state.viewer.job) return;
     }
 
     if (!state.viewing) {
@@ -1554,6 +1589,28 @@ async function refreshPairState(force = false) {
       // 看不到它。这不是被删除，保持当前画面等新图出来，
       // 不要把浏览位置跳到相邻一张（生成完再原地刷新）。
       if (!isPairPending(viewName)) {
+        // 覆盖显示的最新一张被删掉：先退回原来的导航坐标，别停在已删的画面上
+        if (state.overlayName && state.overlayName === viewName) {
+          state.overlayName = "";
+          const back = state.anchor;
+          const pairs = await ensurePairs(true);
+          if (jobNow !== state.viewer.job) return;
+          if (state.drawerOpen) renderPairList(pairs);
+          const bi = back ? pairs.findIndex((p) => p.name === back.name) : -1;
+          if (bi >= 0) {
+            renderPair(pairs[bi], { flash: false });
+            updateNavButtons(pairs, bi);
+          } else if (pairs.length) {
+            renderPair(pairs[pairs.length - 1], { flash: false });
+            updateNavButtons(pairs, pairs.length - 1);
+          } else {
+            state.lastPairKey = "";
+            renderEmpty("这一组已删除，目录里没有其他对比图");
+            updateNavButtons([], -1);
+            updateRequeueButton();
+          }
+          return;
+        }
         // 正在看的这一对已被删除（可能是别的浏览器删的）：就近切到相邻一张
         const stale = state.pairs || [];
         let oldIdx = stale.findIndex((x) => x.name === viewName);
@@ -1701,14 +1758,25 @@ function updateStageInfo(d) {
 
   const now = new Date();
   const orderText = state.timeOrder ? "按生成时间" : "按固定顺序";
+  const liveText = state.livePreview
+    ? (state.overlayName ? " · 即时预览：覆盖显示最新（坐标未动）" : " · 即时预览")
+    : "";
   $("status-bar").textContent = (job
-    ? `${text} · 排序 ${orderText} · 扫描 ${fmtClock(now)} · ↑↓ 切换 · 空格 重生成 · Tab 沉浸/全屏 · Backspace 删除（弹窗确认）`
+    ? `${text} · 排序 ${orderText}${liveText} · 扫描 ${fmtClock(now)} · ↑↓ 切换 · 空格 重生成 · Tab 沉浸/全屏 · Backspace 删除（弹窗确认）`
     : "先在左侧选择输出文件夹，或指定一个包含 control/ 与 target/ 的目录")
     + (local ? "" : " · 远程访问（图片经转发链路传输）");
 }
 
-function renderPair(pair, { flash = true } = {}) {
+function renderPair(pair, { flash = true, keepAnchor = false } = {}) {
   resetImageZooms();
+  // 正常切图：导航坐标跟着走，覆盖显示结束。
+  // keepAnchor：即时预览覆盖展示最新图，坐标仍留在之前看的那张。
+  if (!keepAnchor) {
+    state.overlayName = "";
+    state.anchor = pair;
+  } else if (!state.anchor || state.anchor.name === pair.name) {
+    state.anchor = pair; // 没有旧坐标可用时，只能以这一张为准
+  }
   state.viewing = pair;
   // 确认框还开着时切到了别的对比组（抽屉点选或跳最新）：收起，避免删错/重生成错对象
   if (state.delAsk && state.delAsk.name !== pair.name) closeDeleteConfirm();
@@ -1720,6 +1788,24 @@ function renderPair(pair, { flash = true } = {}) {
   updateNavFromCache();
   updateRequeueButton();
   if (flash) flashCompare();
+}
+
+/** 即时预览：把最新一张覆盖显示到当前画面，导航坐标保持不动。
+ *  之后按 ↑↓ / 点抽屉仍从旧坐标继续切，覆盖自然结束。 */
+async function showLatestOverlay(pair) {
+  if (!state.anchor || state.anchor.name === pair.name) {
+    // 没有旧坐标（或本来就在看最新）：按普通切图处理
+    renderPair(pair, { flash: true });
+    return;
+  }
+  state.overlayName = pair.name;
+  cachePairRecord(pair);
+  renderPair(pair, { flash: true, keepAnchor: true });
+  // 列表缓存也要跟上，否则按 ↑↓ 时列表里还没有刚出现的这组
+  await ensurePairs(true);
+  if (state.drawerOpen) renderPairList(state.pairs || []);
+  updateNavFromCache();
+  if (state.pairState) updateStageInfo(state.pairState);
 }
 
 function renderSide(id, side, pair) {
@@ -1780,6 +1866,8 @@ function renderSide(id, side, pair) {
 function renderEmpty(msg) {
   resetImageZooms();
   state.viewing = null;
+  state.anchor = null;
+  state.overlayName = "";
   for (const id of ["input", "output"]) {
     const img = $("img-" + id);
     cancelImageLoad(img);
@@ -2055,16 +2143,13 @@ async function ensurePairs(force = false) {
   }
 }
 
-/** 未手动指定目录时，定期跟随输出文件夹 */
+/** 输出模式下定期跟随输出文件夹；自定义模式保持用户选的目录 */
 async function autoFollowOutput() {
-  if (state.viewer.manual || state.phase !== "idle") return;
-  try {
-    const d = await getJSON("/api/autodetect", 6000);
-    if (!d.ok || !d.root) return;
-    if (d.root === state.viewer.root) return;
-    setViewerRoot(d.root, d.job || d.root, false);
-    await loadJobs(d.job || d.root, { quiet: true });
-  } catch (e) { /* 服务暂不可用，静默重试 */ }
+  if (browseMode() === "custom" || state.phase !== "idle") return;
+  const out = $("out-folder").value.trim();
+  if (!out) return;
+  if (normPath(out) === normPath(state.viewer.job)) return;
+  await applyBrowseTarget();
 }
 
 function updateNavButtons(pairs, idx) {
@@ -2075,13 +2160,19 @@ function updateNavButtons(pairs, idx) {
   $("edge-next").disabled = !has || idx >= pairs.length - 1;
 }
 
+/** 导航基准：覆盖显示时用旧坐标（anchor），否则就是当前显示的这张 */
+function navBase() {
+  return (state.overlayName && state.anchor) ? state.anchor : state.viewing;
+}
+
 function updateNavFromCache() {
   if (!state.pairs || state.pairsJob !== state.viewer.job) return;
-  if (!state.viewing) {
+  const base = navBase();
+  if (!base) {
     updateNavButtons(state.pairs, -1);
     return;
   }
-  const idx = state.pairs.findIndex((p) => p.name === state.viewing.name);
+  const idx = state.pairs.findIndex((p) => p.name === base.name);
   updateNavButtons(state.pairs, idx);
 }
 
@@ -2104,6 +2195,9 @@ async function jumpToLatest() {
   const same = !!(state.viewing && state.viewing.name === latest.name
     && pairStateKey(state.viewing) === pairStateKey(latest));
   if (!same) renderPair(latest, { flash: false });
+  // 这是明确的「跳到最新」操作：坐标也挪过去，覆盖显示到此结束
+  state.anchor = latest;
+  state.overlayName = "";
   updateNavFromCache();
   if (state.drawerOpen) renderPairList(pairs);
   return latest;
@@ -2117,11 +2211,15 @@ async function navigate(offset) {
     updateNavButtons([], -1);
     return toast("暂无可浏览的对比图", "warn");
   }
-  let idx = state.viewing
-    ? pairs.findIndex((p) => p.name === state.viewing.name)
-    : -1;
+  // 覆盖显示时以旧坐标为基准：新图生成不该把上下键的基准换到最新那张
+  const base = navBase();
+  let idx = base ? pairs.findIndex((p) => p.name === base.name) : -1;
+  if (idx < 0 && state.viewing) {
+    idx = pairs.findIndex((p) => p.name === state.viewing.name);
+  }
   if (idx < 0) idx = 0;
   idx = Math.max(0, Math.min(pairs.length - 1, idx + offset));
+  // renderPair 默认会把坐标同步为新图，覆盖显示随之结束
   renderPair(pairs[idx]);
   // 切图不改变排序勾选框：它只负责列表口径，由用户自己点选
   updateNavFromCache();
@@ -2163,6 +2261,51 @@ function setOrderMode(on) {
     if (state.drawerOpen) renderPairList(state.pairs);
     updateNavFromCache();
   }
+  if (state.pairState) updateStageInfo(state.pairState);
+}
+
+/* ---------------- 即时预览（覆盖显示最新一张，坐标不动） ---------------- */
+
+const LIVE_PREF_KEY = "a2r_live_preview";
+
+function saveLivePref() {
+  try { localStorage.setItem(LIVE_PREF_KEY, state.livePreview ? "1" : "0"); } catch (e) { /* ignore */ }
+}
+
+function restoreLivePref() {
+  let saved = null;
+  try { saved = localStorage.getItem(LIVE_PREF_KEY); } catch (e) { /* ignore */ }
+  // 默认关闭：不改变原有的「刷新才跳最新」习惯，需要时自己打开
+  state.livePreview = saved === "1";
+  updateLiveButton();
+}
+
+/** 工具栏上的开关状态（样式用，和排序勾选框同一套 switch 外观） */
+function updateLiveButton() {
+  const el = $("chk-live");
+  if (!el) return;
+  el.checked = !!state.livePreview;
+  const label = el.closest(".switch");
+  if (label) label.classList.toggle("live-on", !!state.livePreview);
+}
+
+function setLivePreview(on) {
+  const next = !!on;
+  const changed = state.livePreview !== next;
+  state.livePreview = next;
+  updateLiveButton();
+  if (!changed) return;
+  saveLivePref();
+  // 关闭时如果正覆盖着最新图：保留画面，把坐标挪到看得见的这张，
+  // 否则之后按 ↑↓ 还会从看不见的旧坐标算起，容易发懵
+  if (!next && state.overlayName) {
+    state.anchor = state.viewing;
+    state.overlayName = "";
+    updateNavFromCache();
+    if (state.drawerOpen) renderPairList(state.pairs || []);
+  }
+  if (!next) toast("已关闭即时预览：新图不再自动覆盖当前画面", "warn", 2600);
+  else toast("已开启即时预览：新图会覆盖显示，但上下键仍按原位置切换", "ok", 3000);
   if (state.pairState) updateStageInfo(state.pairState);
 }
 
@@ -2634,6 +2777,9 @@ async function deletePair(pair, node, confirmed = false) {
   const oldIdx = state.pairs
     ? state.pairs.findIndex((x) => x.name === pair.name) : -1;
   const wasViewing = !!(state.viewing && state.viewing.name === pair.name);
+  // 删的是「即时预览」覆盖着的最新图：画面要退回原坐标，别去列表末尾
+  const wasOverlay = state.overlayName === pair.name;
+  const backName = wasOverlay && state.anchor ? state.anchor.name : "";
   deletingPairs.add(pair.name);
   if (node) node.classList.add("deleting");
   try {
@@ -2684,10 +2830,22 @@ async function deletePair(pair, node, confirmed = false) {
       return;
     }
     state.lastPairKey = "";
+    if (wasOverlay) state.overlayName = "";
     if (pairs.length) {
-      const i = Math.max(0, Math.min(
+      // 覆盖显示被删：优先回到原来的导航坐标
+      const backIdx = backName
+        ? pairs.findIndex((p) => p.name === backName) : -1;
+      const i = backIdx >= 0 ? backIdx : Math.max(0, Math.min(
         oldIdx < 0 ? pairs.length - 1 : oldIdx, pairs.length - 1));
       renderPair(pairs[i], { flash: false });
+      // 覆盖刚被删掉，别让下一轮轮询立刻又把它上面的新图覆盖上来
+      if (wasOverlay) {
+        let latestNow = pairs[0];
+        for (const p of pairs) {
+          if (pairTimeValue(p) >= pairTimeValue(latestNow)) latestNow = p;
+        }
+        state.lastPairKey = `${latestNow.name}@${Math.round(latestNow.max_mtime || 0)}`;
+      }
       updateNavFromCache();
     } else {
       renderEmpty("这一组已删除，目录里没有其他对比图");
@@ -2779,155 +2937,275 @@ function armDeleteCurrent() {
 
 /* ---------------- 浏览目录 / 任务文件夹 ---------------- */
 
-function setViewerRoot(root, job, manual) {
-  state.viewer.root = root || "";
-  state.viewer.job = job || "";
-  state.viewer.manual = !!manual;
-  state.pairs = null;
-  state.pairsRaw = null;
-  state.pairsJob = null;
-  state.viewing = null;
-  state.lastPairKey = "";
-  state.pairListSig = "";
-  updateBrowseUI();
-}
-
 function normPath(p) {
   return String(p || "").trim().replace(/[\\/]+$/, "").toLowerCase();
 }
 
-function isExtraJob(job) {
-  const key = normPath(job);
-  if (!key) return false;
-  return (state.viewer.extras || []).some((e) => normPath(e) === key);
+/** 规范化目录写法：Windows 路径统一反斜杠、去掉结尾斜杠，避免
+ *  手输与拖拽混出 C:/a\b 这种看着别扭的路径 */
+function normalizeFolderPath(p) {
+  let s = String(p || "").trim().replace(/^"|"$/g, "");
+  if (!s) return "";
+  if (/^[A-Za-z]:[\\/]|^\\\\/.test(s)) s = s.replace(/\//g, "\\");
+  return s.replace(/[\\/]+$/, "");
 }
 
-function updateExtraControls() {
-  const btn = $("btn-remove-extra");
-  if (btn) btn.disabled = !isExtraJob(state.viewer.job);
+/** 浏览模式：output = 跟着输出文件夹，custom = 用户指定/拖入的文件夹。
+ *  两种模式共用同一套 pairs 接口，切图、删除、重生成都落在当前目标目录。 */
+function browseMode() {
+  return state.viewer.mode === "custom" ? "custom" : "output";
+}
+
+/** 当前浏览目标：自定义模式用输入框里的路径，输出模式用输出文件夹 */
+function currentBrowsePath() {
+  const p = browseMode() === "custom"
+    ? state.viewer.custom
+    : $("out-folder").value;
+  return normalizeFolderPath(p);
 }
 
 function updateBrowseUI() {
-  $("browse-root").textContent = state.viewer.root || "—";
-  $("browse-root").title = state.viewer.root || "";
+  const custom = browseMode() === "custom";
+  const path = state.viewer.job || "";
+  $("browse-root").textContent = path || "—";
+  $("browse-root").title = path || "";
   const tag = $("browse-mode");
-  const extra = isExtraJob(state.viewer.job);
-  tag.textContent = extra ? "临时目录"
-    : (state.viewer.manual ? "手动目录" : "自动跟随");
-  tag.classList.toggle("manual", extra || !!state.viewer.manual);
-  $("btn-browse-output").disabled = !$("out-folder").value.trim();
-  updateExtraControls();
+  tag.textContent = custom ? "自定义文件夹" : "输出文件夹";
+  tag.classList.toggle("manual", custom);
+  const btn = $("btn-browse-mode");
+  btn.textContent = custom ? "回到输出" : "预览自定义文件夹";
+  btn.title = custom
+    ? "回到输出文件夹（对比图重新跟随输出目录）"
+    : "切换到自定义文件夹：在输入框里填路径，或把文件夹拖进来";
+  $("browse-custom-row").classList.toggle("hidden", !custom);
+  const input = $("browse-path");
+  if (document.activeElement !== input && input.value !== (state.viewer.custom || "")) {
+    input.value = state.viewer.custom || "";
+  }
+  $("browse-hint").textContent = custom
+    ? "切图 / 删除 / 重生成都作用于这个目录，重生成的图也写回这里"
+    : "跟随输出文件夹；要看别的目录点右上角切换";
 }
 
 async function persistViewer() {
   try {
     await postJSON("/api/save", {
-      root: state.viewer.root,
-      job: state.viewer.job,
-      manual: state.viewer.manual,
-      extras: state.viewer.extras || [],
+      mode: browseMode(),
+      custom: state.viewer.custom || "",
     }, 8000);
   } catch (e) { /* 浏览状态不是关键数据 */ }
 }
 
-async function loadJobs(prefer, { quiet = false } = {}) {
-  const root = state.viewer.root;
-  let jobs = [];
-  if (root) {
-    try {
-      const d = await getJSON("/api/jobs?root=" + encodeURIComponent(root));
-      jobs = d.jobs || [];
-    } catch (e) {
-      if (!quiet) toast("读取任务文件夹失败", "err");
-      return;
-    }
+/** 切到「自定义文件夹」/「回到输出」。两种形态来回切换，浏览目标跟着变。 */
+async function toggleBrowseMode() {
+  const next = browseMode() === "custom" ? "output" : "custom";
+  state.viewer.mode = next;
+  if (next === "custom" && !String(state.viewer.custom || "").trim()) {
+    // 首次进自定义模式：先用当前目录做起点，方便直接改
+    state.viewer.custom = state.viewer.job || $("out-folder").value.trim() || "";
   }
-  state.jobs = jobs;
-
-  // 根目录扫描出的任务 + 手动临时加入的目录，合并成一个下拉列表
-  const combined = jobs.slice();
-  for (const extra of state.viewer.extras || []) {
-    if (!combined.some((j) => normPath(j) === normPath(extra))) {
-      combined.push(extra);
-    }
+  updateBrowseUI();
+  await applyBrowseTarget();
+  if (next === "custom") {
+    const el = $("browse-path");
+    el.focus();
+    el.select();
+    toast("输入或拖入文件夹路径，回车即可预览", "info", 3000);
+  } else {
+    toast("已回到输出文件夹", "ok", 2200);
   }
+}
 
-  const sel = $("sel-job");
-  sel.innerHTML = "";
-  if (!combined.length) {
-    const o = document.createElement("option");
-    o.value = "";
-    o.textContent = root ? "（未找到任务文件夹）" : "（未选择目录）";
-    sel.appendChild(o);
-    state.viewer.job = "";
-    updateStageInfo(null);
-    renderEmpty(root ? "该目录下还没有 control/ 或 target/ 文件夹"
-      : "选择输出文件夹后，这里会自动显示对比图");
-    updateBrowseUI();
+/** 应用当前浏览目标：清空旧位置，按新目录重新扫描对比组 */
+async function applyBrowseTarget({ persist = true, reload = true } = {}) {
+  const path = currentBrowsePath();
+  const changed = normPath(path) !== normPath(state.viewer.job);
+  state.viewer.root = path;
+  state.viewer.job = path;
+  updateBrowseUI();
+  if (persist) persistViewer();
+  if (!reload) return;
+  if (!changed && state.pairs && state.pairsJob === state.viewer.job) {
+    updateNavFromCache();
     return;
   }
 
-  for (const j of combined) {
-    const o = document.createElement("option");
-    o.value = j;
-    const name = j.split(/[\\/]/).filter(Boolean).pop() || j;
-    if (j === root) o.textContent = "（根目录本身）";
-    else if (isExtraJob(j)) o.textContent = name + "（临时）";
-    else o.textContent = name;
-    o.title = j;
-    sel.appendChild(o);
-  }
-
-  let pick = combined[0];
-  if (prefer) {
-    const hit = combined.find((j) => normPath(j) === normPath(prefer));
-    if (hit) pick = hit;
-  }
-  sel.value = pick;
-  state.viewer.job = pick;
-  updateBrowseUI();
   state.pairs = null;
   state.pairsRaw = null;
   state.pairsJob = null;
   state.viewing = null;
+  state.anchor = null;
+  state.overlayName = "";
   state.lastPairKey = "";
+  state.pairListSig = "";
+
+  if (!path) {
+    updateStageInfo(null);
+    renderEmpty(browseMode() === "custom"
+      ? "在上面的输入框里填入包含 control/ 与 target/ 的文件夹路径，回车即可"
+      : "选择输出文件夹后，这里会自动显示对比图");
+    if (state.drawerOpen) renderPairList([]);
+    return;
+  }
   await refreshPairState(true);
   await ensurePairs(true);
   updateNavFromCache();
+  if (state.drawerOpen) renderPairList(state.pairs || []);
 }
 
-async function addExtraJob(path) {
-  const p = (path || "").trim();
-  if (!p) return;
-  // 只接受本身含 control/ 或 target/ 的文件夹（检查失败时照常加入）
-  let isJob = true;
+/** 输入框回车/失焦提交：校验目录后切换浏览目标 */
+async function commitBrowsePath({ quiet = false } = {}) {
+  const raw = $("browse-path").value.trim();
+  if (!raw) return;
+  const path = normalizeFolderPath(raw);
+  $("browse-path").value = path;
+  state.viewer.custom = path;
+  if (browseMode() !== "custom") {
+    state.viewer.mode = "custom";
+    updateBrowseUI();
+  }
+  let problem = "";
   try {
-    const d = await getJSON("/api/jobs?root=" + encodeURIComponent(p), 20000);
-    if (d && d.ok) isJob = !!d.is_job;
-  } catch (e) { /* 检查失败也照常加入 */ }
-  if (!isJob) {
-    toast("该文件夹下没有 control/ 或 target/ 子目录，未加入列表", "warn", 6500);
+    const d = await getJSON("/api/jobs?root=" + encodeURIComponent(path), 20000);
+    if (!d || !d.ok) problem = "这个文件夹不存在或无法访问";
+    else if (!d.is_job) problem = "该文件夹下没有 control/ 或 target/ 子目录";
+  } catch (e) { /* 校验失败不挡着扫描 */ }
+  if (problem && !quiet) toast(problem, "warn", 5200);
+  await applyBrowseTarget();
+}
+
+/* ---------------- 拖拽文件夹进输入框 ---------------- */
+
+function hasDroppedFiles(dt) {
+  if (!dt) return false;
+  try {
+    return Array.from(dt.types || []).includes("Files");
+  } catch (e) {
+    return false;
+  }
+}
+
+/** 从拖拽数据里尽力取出完整路径：uri-list / text/plain / 旧版 File.path */
+function pathFromDropText(text) {
+  let t = String(text || "").trim().split(/\r?\n/)[0] || "";
+  t = t.replace(/^"|"$/g, "").trim();
+  if (!t) return "";
+  if (/^file:\/\//i.test(t)) {
+    t = t.replace(/^file:\/\//i, "");
+    try { t = decodeURIComponent(t); } catch (e) { /* 保留原样 */ }
+    if (/^\/[A-Za-z]:/.test(t)) t = t.slice(1);
+  } else if (!/^[A-Za-z]:[\\/]|^\\\\|^\//.test(t)) {
+    return "";
+  }
+  return normalizeFolderPath(t);
+}
+
+/** 把路径填进对应输入框并触发它该做的事 */
+async function applyDroppedPath(input, path) {
+  const id = input.id;
+  path = normalizeFolderPath(path);
+  if (!path) return;
+  input.value = path;
+  if (id === "browse-path") {
+    state.viewer.custom = path;
+    if (browseMode() !== "custom") state.viewer.mode = "custom";
+    return commitBrowsePath();
+  }
+  if (id === "in-folder") {
+    refreshInputCount();
+    saveSoon();
+    toast("已填入输入文件夹", "ok", 2200);
     return;
   }
-  const extras = state.viewer.extras || (state.viewer.extras = []);
-  if (!extras.some((e) => normPath(e) === normPath(p))) {
-    extras.push(p);
-    if (extras.length > 30) extras.splice(0, extras.length - 30);
+  if (id === "out-folder") {
+    onOutputCommitted();
+    toast("已填入输出文件夹", "ok", 2200);
+    return;
   }
-  await persistViewer();
-  await loadJobs(p, { quiet: true });
-  toast("已临时加入对比目录列表", "ok", 2600);
+  saveSoon();
+  toast("已填入文件夹路径", "ok", 2200);
 }
 
-async function removeCurrentExtra() {
-  const job = state.viewer.job;
-  if (!isExtraJob(job)) return;
-  const key = normPath(job);
-  state.viewer.extras = (state.viewer.extras || []).filter(
-    (e) => normPath(e) !== key);
-  await persistViewer();
-  await loadJobs(state.viewer.root, { quiet: true });
-  toast("已从列表移除临时目录", "ok", 2400);
+/** 浏览器拿不到绝对路径时，让本机服务端按名字在常见位置找 */
+async function resolveDroppedName(name, input) {
+  const hint = currentBrowsePath() || $("in-folder").value.trim()
+    || $("out-folder").value.trim() || "";
+  try {
+    const d = await getJSON("/api/resolve-folder?name="
+      + encodeURIComponent(name)
+      + "&hint=" + encodeURIComponent(hint), 20000);
+    if (d && d.ok && d.path) {
+      if (d.multiple) {
+        toast(`找到 ${d.matches} 个同名文件夹，已填入其中一个（不对请粘贴完整路径）`,
+          "warn", 6500);
+      }
+      return applyDroppedPath(input, d.path);
+    }
+    // 浏览目标那个框没有「浏览」按钮了，提示按有没有按钮区分
+    const hasBrowseBtn = !!input.closest(".path-row")
+      ?.querySelector("[data-browse]");
+    toast(`没找到「${name}」的完整路径：浏览器只给了文件夹名，`
+      + (hasBrowseBtn ? "请手动粘贴或点「浏览」" : "请手动粘贴完整路径"),
+      "warn", 7000);
+  } catch (e) {
+    toast("定位文件夹失败，请手动粘贴路径", "err", 6000);
+  }
+}
+
+function setupFolderDrop(input) {
+  let depth = 0;
+  const mark = (on) => input.classList.toggle("drop-hot", on);
+
+  input.addEventListener("dragenter", (e) => {
+    if (!hasDroppedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    depth += 1;
+    mark(true);
+  });
+  input.addEventListener("dragover", (e) => {
+    if (!hasDroppedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = "copy"; } catch (err) { /* ignore */ }
+    mark(true);
+  });
+  input.addEventListener("dragleave", () => {
+    depth = Math.max(0, depth - 1);
+    if (!depth) mark(false);
+  });
+  input.addEventListener("drop", (e) => {
+    if (!hasDroppedFiles(e.dataTransfer)) return;
+    e.preventDefault();
+    e.stopPropagation();
+    depth = 0;
+    mark(false);
+    const dt = e.dataTransfer;
+    const direct = pathFromDropText(dt.getData("text/uri-list"))
+      || pathFromDropText(dt.getData("text/plain"))
+      || pathFromDropText((dt.files && dt.files[0] && dt.files[0].path) || "");
+    if (direct) {
+      applyDroppedPath(input, direct);
+      return;
+    }
+    const name = (dt.files && dt.files[0] && dt.files[0].name || "").trim();
+    if (!name) {
+      toast("没识别到文件夹，请手动输入路径", "warn", 5200);
+      return;
+    }
+    toast(`正在定位「${name}」…`, "info", 1800);
+    resolveDroppedName(name, input);
+  });
+}
+
+/** 整个页面都接住拖拽，避免浏览器直接打开被拖进来的文件 */
+function setupDropGuards() {
+  for (const type of ["dragover", "drop"]) {
+    document.addEventListener(type, (e) => {
+      if (!hasDroppedFiles(e.dataTransfer)) return;
+      if (e.target && e.target.closest
+          && e.target.closest("[data-drop-folder]")) return;
+      e.preventDefault();
+    }, false);
+  }
 }
 
 /* ---------------- 目录选择弹窗 ---------------- */
@@ -2940,16 +3218,13 @@ function openDirModal(target) {
     output: "选择输出文件夹",
     "comfy-input": "选择 ComfyUI input 文件夹",
     "control-pool": "选择统一原图库",
-    browse: "选择对比图根目录",
-    "browse-extra": "选择要临时加入的对比目录",
   };
   $("dir-modal-title").textContent = titles[target] || "选择文件夹";
   const current = target === "input" ? $("in-folder").value.trim()
     : target === "output" ? $("out-folder").value.trim()
       : target === "comfy-input" ? $("comfy-input-folder").value.trim()
         : target === "control-pool" ? $("control-pool-folder").value.trim()
-          : target === "browse-extra" ? (state.viewer.job || state.viewer.root)
-            : state.viewer.root;
+          : "";
   state.modalPath = current || "";
   $("dir-path").value = state.modalPath;
   $("dir-modal").classList.remove("hidden");
@@ -3031,29 +3306,6 @@ async function pickNativeInModal() {
   }
 }
 
-/** 「＋ 添加目录」：直接弹系统窗口选文件夹，失败时退回内置浏览器 */
-async function pickExtraFolder() {
-  const btn = $("btn-add-extra");
-  if (btn.disabled) return;
-  btn.disabled = true;
-  toast("请在弹出的系统窗口中选择文件夹…", "info", 3200);
-  try {
-    const d = await requestNativeFolder(state.viewer.job || state.viewer.root || "");
-    if (!d.ok) {
-      toast(d.error || "无法打开系统文件夹选择窗口", "warn", 6500);
-      openDirModal("browse-extra");
-      return;
-    }
-    if (!d.path) return; // 用户取消
-    await addExtraJob(d.path);
-  } catch (e) {
-    toast("系统文件夹选择失败，改用内置目录浏览器", "err", 6000);
-    openDirModal("browse-extra");
-  } finally {
-    btn.disabled = false;
-  }
-}
-
 function joinPath(a, b) {
   if (!a) return b;
   return a.replace(/[\\/]+$/, "") + "\\" + b;
@@ -3085,25 +3337,15 @@ function chooseDir() {
   } else if (target === "control-pool") {
     $("control-pool-folder").value = path;
     saveSoon();
-  } else if (target === "browse") {
-    setViewerRoot(path, path, true);
-    persistViewer();
-    loadJobs(path);
-  } else if (target === "browse-extra") {
-    addExtraJob(path);
   }
 }
 
 function onOutputCommitted() {
   saveSoon();
   updateBrowseUI();
-  const out = $("out-folder").value.trim();
-  if (!out) return;
-  if (!state.viewer.manual) {
-    setViewerRoot(out, out, false);
-    persistViewer();
-    loadJobs(out, { quiet: true });
-  }
+  if (browseMode() === "custom") return;  // 自定义模式下不抢浏览目标
+  if (!$("out-folder").value.trim()) return;
+  applyBrowseTarget();
 }
 
 /* ---------------- 提示词预设 ---------------- */
@@ -3910,32 +4152,26 @@ function bindEvents() {
     // 只切列表口径，当前看的那一组不换，也不跳最新。
     setOrderMode($("chk-follow").checked);
   });
-  $("sel-job").addEventListener("change", async () => {
-    state.viewer.job = $("sel-job").value || "";
-    updateBrowseUI();
-    state.pairs = null;
-    state.pairsRaw = null;
-    state.pairsJob = null;
-    state.viewing = null;
-    state.lastPairKey = "";
-    state.pairListSig = "";
-    persistViewer();
-    await refreshPairState(true);
-    await ensurePairs(true);
-    updateNavFromCache();
-    if (state.drawerOpen) renderPairList(state.pairs || []);
+  $("chk-live")?.addEventListener("change", () => {
+    setLivePreview($("chk-live").checked);
   });
-  $("btn-jobs-refresh").addEventListener("click", () => loadJobs(state.viewer.job));
-  $("btn-choose-root").addEventListener("click", () => openDirModal("browse"));
-  $("btn-add-extra").addEventListener("click", pickExtraFolder);
-  $("btn-remove-extra").addEventListener("click", removeCurrentExtra);
-  $("btn-browse-output").addEventListener("click", () => {
-    const out = $("out-folder").value.trim();
-    if (!out) return toast("还没有设置输出文件夹", "warn");
-    setViewerRoot(out, out, false);
-    persistViewer();
-    loadJobs(out);
+  // 浏览对比图：输出 / 自定义文件夹两种形态来回切
+  $("btn-browse-mode").addEventListener("click", toggleBrowseMode);
+  $("browse-path").addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitBrowsePath();
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      $("browse-path").value = state.viewer.custom || "";
+      $("browse-path").blur();
+    }
   });
+  // 拖文件夹进任意「文件夹」输入框
+  for (const input of document.querySelectorAll("[data-drop-folder]")) {
+    setupFolderDrop(input);
+  }
+  setupDropGuards();
 
   // 重新读取磁盘上的参数状态
   $("btn-reload").addEventListener("click", async () => {

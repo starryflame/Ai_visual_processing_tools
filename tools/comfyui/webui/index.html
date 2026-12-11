@@ -84,28 +84,28 @@
             <div class="group-body-inner">
               <label class="field-label" for="in-folder">输入文件夹</label>
               <div class="path-row">
-                <input id="in-folder" class="text-input mono" type="text" spellcheck="false" placeholder="选择要处理的图片文件夹">
+                <input id="in-folder" class="text-input mono" type="text" spellcheck="false" data-drop-folder placeholder="选择要处理的图片文件夹">
                 <button class="btn ghost small" type="button" data-browse="input">浏览</button>
               </div>
               <div class="hint" id="in-count">—</div>
 
               <label class="field-label" for="out-folder">输出文件夹</label>
               <div class="path-row">
-                <input id="out-folder" class="text-input mono" type="text" spellcheck="false" placeholder="结果写入 control/ 与 target/">
+                <input id="out-folder" class="text-input mono" type="text" spellcheck="false" data-drop-folder placeholder="结果写入 control/ 与 target/">
                 <button class="btn ghost small" type="button" data-browse="output">浏览</button>
               </div>
               <div class="hint" id="out-hint">生成图与原图副本会分开放置</div>
 
               <label class="field-label" for="comfy-input-folder">ComfyUI input 文件夹</label>
               <div class="path-row">
-                <input id="comfy-input-folder" class="text-input mono" type="text" spellcheck="false" placeholder="ComfyUI 的 input 目录（输入图临时链接放这里，跑完即删）">
+                <input id="comfy-input-folder" class="text-input mono" type="text" spellcheck="false" data-drop-folder placeholder="ComfyUI 的 input 目录（输入图临时链接放这里，跑完即删）">
                 <button class="btn ghost small" type="button" data-browse="comfy-input">浏览</button>
               </div>
               <div class="hint" id="comfy-input-hint">输入图会临时放入这里（同盘硬链接，跨盘临时副本），跑完一张自动删除，不再积累上传副本</div>
 
               <label class="field-label" for="control-pool-folder">统一原图库</label>
               <div class="path-row">
-                <input id="control-pool-folder" class="text-input mono" type="text" spellcheck="false" placeholder="所有原图统一存放到这个文件夹">
+                <input id="control-pool-folder" class="text-input mono" type="text" spellcheck="false" data-drop-folder placeholder="所有原图统一存放到这个文件夹">
                 <button class="btn ghost small" type="button" data-browse="control-pool">浏览</button>
               </div>
               <div class="shuffle-row">
@@ -121,7 +121,7 @@
               <div class="inline-field">
                 <label class="field-label" for="start-index">起始索引</label>
                 <input id="start-index" class="text-input num" type="number" min="0" step="1">
-                <button id="btn-auto-resume" class="btn ghost small" type="button" title="扫描输出文件夹，自动定位第一个尚未生成的图片">自动定位</button>
+                <button id="btn-auto-resume" class="btn ghost small" type="button" title="扫描输出文件夹，从已生成的最后一张之后继续；中断前删掉的对比组不会重做">自动定位</button>
               </div>
               <div class="hint" id="start-hint">0 = 从第一张开始</div>
             </div>
@@ -216,24 +216,19 @@
         <section class="group" data-group="browse">
           <div class="group-head">
             <h3><button class="group-toggle" type="button" aria-expanded="true" aria-controls="group-body-browse">浏览对比图<span class="group-chevron" aria-hidden="true"></span></button></h3>
-            <button id="btn-browse-output" class="btn ghost tiny" type="button" title="浏览当前输出文件夹">回到输出</button>
+            <button id="btn-browse-mode" class="btn ghost tiny" type="button" title="切换到自定义文件夹：直接输入路径、拖入文件夹，或点下面的「浏览」">预览自定义文件夹</button>
           </div>
           <div class="group-body" id="group-body-browse">
             <div class="group-body-inner">
               <div class="browse-root-line">
                 <span class="dot"></span>
                 <span id="browse-root" class="mono ellipsis">—</span>
-                <span class="tag" id="browse-mode">自动跟随</span>
+                <span class="tag" id="browse-mode">输出文件夹</span>
               </div>
-              <div class="path-row">
-                <select id="sel-job" class="select mono" aria-label="任务文件夹"></select>
-                <button id="btn-jobs-refresh" class="icon-btn small" type="button" title="重新扫描任务文件夹" aria-label="重新扫描任务文件夹">↻</button>
-                <button id="btn-remove-extra" class="icon-btn small" type="button" title="从列表移除当前临时目录" aria-label="移除当前临时目录" disabled>−</button>
+              <div class="path-row hidden" id="browse-custom-row">
+                <input id="browse-path" class="text-input mono" type="text" spellcheck="false" data-drop-folder placeholder="输入或拖入文件夹路径，回车切换" title="只扫描该目录下的 control/ 与 target/ 子文件夹">
               </div>
-              <div class="browse-actions">
-                <button id="btn-add-extra" class="btn ghost small" type="button" title="选择包含 control/ 与 target/ 的文件夹，临时加入上方列表">＋ 添加目录</button>
-                <button id="btn-choose-root" class="btn ghost small" type="button" title="更换扫描根目录（列表将改为该目录下的任务文件夹）">更换根目录…</button>
-              </div>
+              <div class="hint" id="browse-hint">跟随输出文件夹；要看别的目录点右上角切换</div>
             </div>
           </div>
         </section>
@@ -255,6 +250,10 @@
           <label class="switch" title="只切换列表与上下切图的排序，不会自动跳到最新：勾选按生成时间（新生成的在末尾），取消按固定（哈希）浏览顺序。刷新、任务结束、断线重连都不会挪动你正在看的位置；想看最新一张请点右边的 ↻。选择会被记住">
             <input type="checkbox" id="chk-follow" checked>
             <span>按生成时间</span>
+          </label>
+          <label class="switch live-switch" title="即时预览：开启后，新图生成时直接把最新一张覆盖显示在当前画面，但不会改变浏览坐标——按 ↑↓ 仍然从原先看的那张的上一张/下一张继续切，点抽屉或 ↻ 才会真正移动位置。选择会被记住">
+            <input type="checkbox" id="chk-live">
+            <span>即时预览</span>
           </label>
           <button id="btn-pairs-refresh" class="icon-btn small" type="button" title="刷新对比组并跳到最新一张" aria-label="刷新对比组并跳到最新一张">↻</button>
           <div class="fit-switch" role="group" aria-label="图像适配方式">

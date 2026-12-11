@@ -464,6 +464,13 @@ img { display: block; }
 .path-row .text-input, .path-row .select { flex: 1; min-width: 0; }
 .path-row .btn { flex: 0 0 auto; }
 
+/* 拖文件夹进来时高亮，提示这里可以放 */
+.text-input.drop-hot {
+  border-color: rgba(103, 169, 255, .75);
+  background: rgba(103, 169, 255, .1);
+  box-shadow: inset 0 0 0 1px rgba(103, 169, 255, .3);
+}
+
 .hint {
   margin-top: 5px;
   font-size: 10px;
@@ -733,6 +740,9 @@ img { display: block; }
   user-select: none;
 }
 .switch input { accent-color: #46d7a5; width: 13px; height: 13px; cursor: pointer; }
+/* 即时预览开关：开启时用琥珀色，和「排序」勾选框区分开 */
+.switch.live-switch input { accent-color: var(--amber); }
+.switch.live-switch.live-on { color: #f4cc8b; }
 .shuffle-row { margin-top: 9px; }
 
 .fit-switch {
