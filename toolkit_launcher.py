@@ -20,10 +20,6 @@ import webbrowser
 # ============================================================
 PROJECT_ROOT = os.path.dirname(os.path.abspath(__file__))
 
-# 视频类工具使用的独立虚拟环境
-# 本地不存在时 launch_tool 会自动回退到当前解释器，不会报错
-VIDEO_VENV = os.path.join(PROJECT_ROOT, "video_mark_tool", ".venv", "Scripts", "python.exe")
-
 # 启动次数记录（键为工具的相对路径），用于卡片排序
 USAGE_FILE = os.path.join(PROJECT_ROOT, "launcher_usage.json")
 
@@ -37,6 +33,8 @@ CREATE_NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 
 # ============================================================
 # 工具配置数据
+# 每个工具可选的 "venv" 字段：指向独立 Python 解释器（如某个工具需要单独的
+# 依赖环境）。路径不存在时自动回退到启动器自身的解释器，不需要该项就不写。
 # ============================================================
 TOOLS_CONFIG = {
     "打标 / 标签": [
@@ -52,8 +50,7 @@ TOOLS_CONFIG = {
             "path": "tools/tagging/video_tagger/code/video_tagger.py",
             "desc": "视频逐帧标记、AI标签生成、片段裁剪导出、标签预设管理",
             "icon": "🎬", "icon_color": "#5B9ED4",
-            "ui": "gui",
-            "venv": VIDEO_VENV
+            "ui": "gui"
         },
         {
             "name": "标签预览管理器",
@@ -113,8 +110,7 @@ TOOLS_CONFIG = {
             "path": "tools/video_processing/video_to_image/视频转图片.py",
             "desc": "批量将视频逐帧导出为图片序列、支持webp/mp4等格式、多线程加速",
             "icon": "🎞️", "icon_color": "#EF6C00",
-            "ui": "cli",
-            "venv": VIDEO_VENV
+            "ui": "cli"
         },
         {
             "name": "视频拆分工具",

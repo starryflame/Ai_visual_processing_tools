@@ -1,21 +1,22 @@
 [project]
 name = "ai-visual-processing-tools"
 version = "0.1.0"
-description = "Add your description here"
+description = "AI 视觉处理工具集：打标 / 筛选 / 配对 / 转换 / 清洗与 ComfyUI 批处理"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
     "flask>=3.1.3",
-    "gradio>=6.10.0",
-    "gradio-client>=2.4.0",
-    "lmstudio>=1.5.0",
-    "pyaudio>=0.2.14",
+    "ffmpeg-python>=0.2.0",
+    "numpy>=1.26",
+    "openai>=1.0",
+    "opencv-python-headless>=4.10",
+    "pillow>=10.0",
+    "pymupdf>=1.24",
     "pyqt5>=5.15.11",
-    "streamlit>=1.55.0",
+    "requests>=2.31",
     "tkinterdnd2>=0.4.3",
-    "websocket>=0.2.1",
-    "websocket-client>=1.9.0",
-    "werkzeug>=3.1.7",
+    "tqdm>=4.66",
+    "watchdog>=4.0",
 ]
 
 [tool.uv]
