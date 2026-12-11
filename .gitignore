@@ -13,8 +13,10 @@
 *.jpeg
 *.jpg
 
-# 忽略文本文件
+# 忽略文本文件（标签数据），但项目自带的说明/依赖清单要入库
 *.txt
+!video_prompt.txt
+!requirements.txt
 
 # 忽略 Python 编译文件
 *.pyc
@@ -23,12 +25,9 @@
 __pycache__/
 *.py[cod]
 .playwright-mcp/
-video_mark_tool\视频打标器\重构 copy
-pyproject.toml
 .vscode/settings.json
 简历/
 
-!video_prompt.txt
 resume_oneline.html
 .claude/settings.local.json
 
