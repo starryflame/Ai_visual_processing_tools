@@ -2587,6 +2587,20 @@ def index():
     return resp
 
 
+@app.after_request
+def _no_stale_assets(resp):
+    """页面与前端脚本每次都要回源校验（304 仍然很快）。
+
+    以前 /static/app.js 没有缓存头，浏览器会按启发式规则自己缓存：
+    升级后可能出现新 index.html 配旧 app.js，按钮取不到元素、事件绑不上，
+    表现就是「点了没反应」。图片接口有自己的一周强缓存，不受影响。
+    """
+    path = request.path or ""
+    if path == "/" or path.startswith("/static/"):
+        resp.headers["Cache-Control"] = "no-cache"
+    return resp
+
+
 # ============================================================
 # 路由：网页版配置 / 参数 / 模型 / 预设
 # ============================================================
@@ -3080,16 +3094,29 @@ def api_jobs():
     return jsonify(ok=True, root=root, jobs=jobs, is_job=is_job)
 
 
-_FOLDER_SCAN_BUDGET = 3000
+_FOLDER_SCAN_BUDGET = 4000
+# 全盘兜底查找：目录层数上限与最多扫多少个目录（够找到 J:\save\现实\test\xxx 这种）
+_FOLDER_DEEP_BUDGET = 60000
+_FOLDER_DEEP_DEPTH = 5
+_FOLDER_SKIP_DIRS = {
+    "windows", "$recycle.bin", "system volume information", "program files",
+    "program files (x86)", "programdata", "appdata", "node_modules", ".git",
+    ".venv", "venv", "__pycache__", "$windows.~bt", "recovery", "perflogs",
+    "msocache", "onedrivetemp", "config.msi", "temp", "tmp",
+}
 
 
-def _folder_hits(name, shallow, deep, budget=_FOLDER_SCAN_BUDGET):
+def _folder_hits(name, shallow, deep, budget=_FOLDER_SCAN_BUDGET,
+                 depth=2, children=None, deadline=None):
     """在给定目录里找名为 name 的子目录，返回 [(绝对路径, 修改时间)]。
 
-    shallow 只看一级（base/name）；deep 再多看一层（base/sub/name），
-    用来覆盖「同名文件夹放在某个项目目录下」的常见情况。
+    shallow 只看一级（base/name）；deep 按 depth 层逐层展开（默认 2 层，
+    即 base/sub/name，和旧行为一致）。children 是拖拽时读到的子项名，用来在
+    多个同名目录里认出真正被拖进来的那一个；deadline 是时间上限（秒级时间戳），
+    到点就停，避免在超大目录树上卡太久。
     """
     low = name.lower()
+    wanted = {c.lower() for c in (children or []) if c}
     hits, seen = [], set()
 
     def add(p):
@@ -3112,31 +3139,112 @@ def _folder_hits(name, shallow, deep, budget=_FOLDER_SCAN_BUDGET):
 
     scanned = 0
     for base in deep:
-        try:
-            subs = [e.path for e in os.scandir(base) if e.is_dir()]
-        except OSError:
-            continue
-        for sub in subs:
-            scanned += 1
-            if scanned > budget:
-                return hits
-            if os.path.basename(sub).lower() == low:
-                add(sub)
-            else:
-                add(os.path.join(sub, name))
+        queue = deque([(base, 0)])
+        while queue:
+            cur, lvl = queue.popleft()
+            if lvl >= depth:
+                continue
+            try:
+                entries = list(os.scandir(cur))
+            except OSError:
+                continue
+            for e in entries:
+                scanned += 1
+                if scanned > budget:
+                    return hits
+                if deadline and not scanned % 256 and time.time() > deadline:
+                    return hits
+                try:
+                    if not e.is_dir():
+                        continue
+                except OSError:
+                    continue
+                if e.name.lower() in _FOLDER_SKIP_DIRS:
+                    continue
+                if e.name.lower() == low:
+                    add(e.path)
+                    continue        # 命中的目录不再往里钻，省扫描预算
+                queue.append((e.path, lvl + 1))
+    if wanted:
+        # 拖拽时能读到里面的子项名：先按子项筛一遍，命中的排前面
+        matched = [(p, mt) for p, mt in hits
+                   if _folder_has_any_child(p, wanted)]
+        if matched:
+            return matched
     return hits
+
+
+def _folder_has_any_child(folder, wanted, limit=400):
+    """目录里是否有 children 里列出的任一项（用拖拽读到的名字验身）。"""
+    try:
+        for i, e in enumerate(os.scandir(folder)):
+            if i >= limit:
+                break
+            if e.name.lower() in wanted:
+                return True
+    except OSError:
+        return False
+    return False
+
+
+def _clipboard_paths(limit=8):
+    """读 Windows 剪贴板里的文件/文件夹路径（CF_HDROP）。
+
+    资源管理器里 Ctrl+C 复制文件夹时，浏览器只会给出「文件列表」，网页拿不到
+    绝对路径；本机服务直接把剪贴板里的路径读出来最省事。
+    """
+    if os.name != "nt":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+    except Exception:
+        return []
+    CF_HDROP = 15
+    user32 = ctypes.windll.user32
+    shell32 = ctypes.windll.shell32
+    user32.OpenClipboard.argtypes = [wintypes.HWND]
+    user32.OpenClipboard.restype = wintypes.BOOL
+    user32.GetClipboardData.argtypes = [wintypes.UINT]
+    user32.GetClipboardData.restype = ctypes.c_void_p
+    user32.CloseClipboard.restype = wintypes.BOOL
+
+    paths = []
+    if not user32.OpenClipboard(None):
+        return []
+    try:
+        handle = user32.GetClipboardData(CF_HDROP)
+        if not handle:
+            return []
+        count = shell32.DragQueryFileW(ctypes.c_void_p(handle), 0xFFFFFFFF,
+                                       None, 0)
+        for i in range(min(int(count or 0), limit)):
+            buf = ctypes.create_unicode_buffer(32768)
+            if shell32.DragQueryFileW(ctypes.c_void_p(handle), i, buf, 32768):
+                if buf.value:
+                    paths.append(buf.value)
+    except Exception:
+        return []
+    finally:
+        try:
+            user32.CloseClipboard()
+        except Exception:
+            pass
+    return paths
 
 
 @app.route("/api/resolve-folder")
 def api_resolve_folder():
     """把拖进输入框的文件夹名解析成完整路径。
 
-    浏览器出于安全不向网页暴露拖入项的绝对路径，只给文件夹名。这里在
-    本机几个合理位置按名字找同名目录，找到就回填；找不到就让用户手动
-    粘贴路径或点「浏览」，不会乱猜。
+    浏览器出于安全不向网页暴露拖入项的绝对路径，只给文件夹名。这里先在本机
+    几个合理位置按名字找（含拖拽时读到的子项名做验身），找不到再按层数展开
+    全盘找一次；仍然没有就让前端提示用剪贴板路径，绝不乱猜。
     """
     name = (request.args.get("name") or "").strip().strip('"')
     hint = (request.args.get("hint") or "").strip().strip('"')
+    children = [c for c in (request.args.get("children") or "").split("|")
+                if c][:20]
     if not name:
         return jsonify(ok=False, error="缺少文件夹名")
     # 传进来的已经是完整路径时直接返回（前端遇到 file:// 时会走这条）
@@ -3146,7 +3254,7 @@ def api_resolve_folder():
     if name in (".", "..") or any(c in name for c in '\\/:*?"<>|'):
         return jsonify(ok=False, error="文件夹名无效")
 
-    shallow, deep, seen = [], [], set()
+    shallow, deep, bases, seen = [], [], [], set()
 
     def add_base(p, is_deep):
         if not isinstance(p, str) or not p.strip():
@@ -3161,6 +3269,7 @@ def api_resolve_folder():
         if key in seen:
             return
         seen.add(key)
+        bases.append(ap)
         (deep if is_deep else shallow).append(ap)
 
     add_base(hint, True)
@@ -3180,13 +3289,44 @@ def api_resolve_folder():
         if os.path.exists(root):
             add_base(root, False)
 
-    hits = _folder_hits(name, shallow, deep)
+    hits = _folder_hits(name, shallow, deep, children=children)
+    if not hits:
+        # 附近没有：逐个基目录按层展开找（每个基目录单独给预算，
+        # 免得 C 盘把额度吃光，导致目标盘根本没轮到；整体限时 12s）
+        deadline = time.time() + 12
+        for base_dir in bases:
+            if time.time() > deadline:
+                break
+            hits = _folder_hits(name, [], [base_dir],
+                                budget=_FOLDER_DEEP_BUDGET,
+                                depth=_FOLDER_DEEP_DEPTH,
+                                children=children, deadline=deadline)
+            if hits:
+                break
     hits.sort(key=lambda it: it[1], reverse=True)
     if not hits:
         return jsonify(ok=False, error="没有找到同名文件夹")
     return jsonify(ok=True, path=hits[0][0], matches=len(hits),
                    multiple=len(hits) > 1,
                    candidates=[p for p, _ in hits[:5]])
+
+
+@app.route("/api/clipboard-folder")
+def api_clipboard_folder():
+    """读本机剪贴板里的文件夹路径（资源管理器 Ctrl+C 复制后可用）。"""
+    name = (request.args.get("name") or "").strip()
+    paths = _clipboard_paths()
+    dirs = [p for p in paths if os.path.isdir(p)]
+    if name:
+        # 带了名字就必须对得上，绝不拿剪贴板里别的目录顶替
+        low = name.lower()
+        dirs = [p for p in dirs
+                if os.path.basename(p.rstrip("\\/")).lower() == low]
+    if not dirs:
+        return jsonify(ok=False, error="剪贴板里没有这个文件夹的路径")
+    return jsonify(ok=True, path=os.path.abspath(dirs[0]),
+                   matches=len(dirs), multiple=len(dirs) > 1,
+                   candidates=[os.path.abspath(p) for p in dirs[:5]])
 
 
 @app.route("/api/state")

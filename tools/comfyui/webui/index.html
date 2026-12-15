@@ -65,7 +65,7 @@
         <div class="run-buttons">
           <button id="btn-start" class="btn primary run-start" type="button">▶ 开始处理</button>
           <button id="btn-pause" class="btn warn" type="button" disabled title="暂停">⏸ 暂停</button>
-          <button id="btn-resume" class="btn info" type="button" disabled title="继续">▶ 继续</button>
+          <button id="btn-resume" class="btn info hidden" type="button" disabled title="继续">▶ 继续</button>
           <button id="btn-stop" class="btn danger" type="button" disabled title="停止">⏹ 停止</button>
         </div>
         <div class="comfy-line" id="comfy-line">
@@ -216,7 +216,7 @@
         <section class="group" data-group="browse">
           <div class="group-head">
             <h3><button class="group-toggle" type="button" aria-expanded="true" aria-controls="group-body-browse">浏览对比图<span class="group-chevron" aria-hidden="true"></span></button></h3>
-            <button id="btn-browse-mode" class="btn ghost tiny" type="button" title="切换到自定义文件夹：直接输入路径、拖入文件夹，或点下面的「浏览」">预览自定义文件夹</button>
+            <button id="btn-browse-mode" class="btn ghost tiny" type="button" title="切换到自定义文件夹：直接输入/拖入路径，或在资源管理器里 Ctrl+C 复制文件夹后按 Ctrl+V">预览自定义文件夹</button>
           </div>
           <div class="group-body" id="group-body-browse">
             <div class="group-body-inner">
@@ -226,7 +226,7 @@
                 <span class="tag" id="browse-mode">输出文件夹</span>
               </div>
               <div class="path-row hidden" id="browse-custom-row">
-                <input id="browse-path" class="text-input mono" type="text" spellcheck="false" data-drop-folder placeholder="输入或拖入文件夹路径，回车切换" title="只扫描该目录下的 control/ 与 target/ 子文件夹">
+                <input id="browse-path" class="text-input mono" type="text" spellcheck="false" data-drop-folder placeholder="拖入文件夹、输入路径，或 Ctrl+V 粘贴" title="只扫描该目录下的 control/ 与 target/ 子文件夹">
               </div>
               <div class="hint" id="browse-hint">跟随输出文件夹；要看别的目录点右上角切换</div>
             </div>
@@ -256,6 +256,13 @@
             <span>即时预览</span>
           </label>
           <button id="btn-pairs-refresh" class="icon-btn small" type="button" title="刷新对比组并跳到最新一张" aria-label="刷新对比组并跳到最新一张">↻</button>
+          <div class="autoplay-group" role="group" aria-label="自动播放">
+            <input id="autoplay-secs" class="text-input mono autoplay-secs" type="number" inputmode="decimal"
+              min="1" max="600" step="1" value="5" title="每张停留秒数（1–600）" aria-label="每张停留秒数">
+            <span class="autoplay-unit">秒</span>
+            <button id="btn-autoplay" class="btn ghost small autoplay-btn" type="button"
+              title="按设定秒数自动切换下一对；再点一次停止（Esc 也可停止，播放中删除已屏蔽）">▶ 自动播放</button>
+          </div>
           <div class="fit-switch" role="group" aria-label="图像适配方式">
             <button type="button" data-fit="contain" class="active" aria-pressed="true" title="适应：完整显示，等比放大居中">适应</button>
             <button type="button" data-fit="cover" aria-pressed="false" title="铺满：等比放大并裁切边缘">铺满</button>
@@ -277,7 +284,7 @@
             <span class="panel-name ellipsis" id="meta-input">—</span>
           </header>
           <div class="imgwrap">
-            <img id="img-input" alt="原图" decoding="async" draggable="false" title="双击全屏预览">
+            <img id="img-input" alt="原图" decoding="async" draggable="false" title="双击只看这张（隐藏生成图），再次双击还原">
             <div class="placeholder" id="ph-input">等待处理…暂无图片</div>
             <button class="zoom-badge hidden" type="button" title="滚轮缩放 · 拖动平移 · 点击还原" aria-label="还原图片缩放">100%</button>
           </div>
@@ -289,13 +296,14 @@
             <span class="panel-name ellipsis" id="meta-output">—</span>
           </header>
           <div class="imgwrap">
-            <img id="img-output" alt="生成图" decoding="async" draggable="false" title="双击全屏预览">
+            <img id="img-output" alt="生成图" decoding="async" draggable="false" title="双击只看这张（隐藏原图），再次双击还原">
             <div class="placeholder" id="ph-output">等待处理…暂无图片</div>
             <button class="zoom-badge hidden" type="button" title="滚轮缩放 · 拖动平移 · 点击还原" aria-label="还原图片缩放">100%</button>
           </div>
         </section>
         <button id="edge-prev" class="edge-btn edge-prev" type="button" title="上一对（↑）" aria-label="上一对（↑）" aria-keyshortcuts="ArrowUp">◀</button>
         <button id="edge-next" class="edge-btn edge-next" type="button" title="下一对（↓）" aria-label="下一对（↓）" aria-keyshortcuts="ArrowDown">▶</button>
+        <div class="view-pos hidden" id="view-pos" aria-hidden="true"></div>
 
         <div class="gen-progress hidden" id="gen-progress" aria-hidden="true">
           <div class="gen-progress-fill" id="gen-progress-fill"></div>
@@ -317,6 +325,7 @@
       </div>
 
       <div class="stage-status" id="status-bar">正在读取状态…</div>
+      <button id="autoplay-hud" class="autoplay-hud" type="button" title="点击停止自动播放">▶ 自动播放</button>
     </main>
   </div>
 
