@@ -71,912 +71,324 @@ footer{
 
 # AI 视觉处理工具集
 
-**打标 → 筛选 → 配对 → 转换 → 清洗 → ComfyUI 批处理**
-
-面向 AI 训练数据生产的一站式工具箱：24 个工具 · 6 大分类 · 统一 WebUI 启动器一键打开。
+**面向 AI 训练数据生产的本地工具箱：打标、筛选、配对、清洗、转换、ComfyUI 批处理，一个 Web 启动器全部搞定。**
 
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
-[![Tools](https://img.shields.io/badge/Tools-24-brightgreen?style=flat-square)](#工具总览)
 [![Launcher](https://img.shields.io/badge/Launcher-FastAPI-C8512F?style=flat-square&logo=fastapi&logoColor=white)](toolkit_launcher.py)
-[![GUI](https://img.shields.io/badge/GUI-PyQt5%20%7C%20Tkinter%20%7C%20Web-orange?style=flat-square)](#技术栈)
-[![AI](https://img.shields.io/badge/AI-OpenAI%20Compatible-8E44AD?style=flat-square)](#配置-ai-服务)
+[![Tools](https://img.shields.io/badge/Tools-24-brightgreen?style=flat-square)](#-工具一览)
+[![UI](https://img.shields.io/badge/UI-Web%20%7C%20PyQt5%20%7C%20Tkinter-orange?style=flat-square)](#-技术栈)
 
-<img src="launcher_preview.png" alt="统一启动器预览" width="860">
+<img src="docs/screenshots/launcher-light.png" alt="统一启动器 · 浅色主题" width="100%">
 
 </div>
 
-<hr />
-<h2 id="目录">目录</h2>
+<h2 id="简介">✨ 简介</h2>
+<p><strong>AI 视觉处理工具集</strong> 是一套运行在本机的 AI 训练数据生产工具，覆盖从图片 / 视频打标、标签整理、图片配对，到格式处理、批量重命名与 ComfyUI 批处理的完整工作流。</p>
 <ul>
-<li><a href="#亮点">亮点</a></li>
-<li><a href="#快速开始">快速开始</a></li>
-<li><a href="#统一启动器">统一启动器</a></li>
-<li><a href="#工具总览">工具总览</a></li>
-<li><a href="#工具详解">工具详解</a></li>
-<li><a href="#配置与数据">配置与数据</a></li>
-<li><a href="#项目结构">项目结构</a></li>
-<li><a href="#技术栈">技术栈</a></li>
-<li><a href="#常见问题">常见问题</a></li>
-<li><a href="#旧路径对照">旧路径对照</a></li>
+<li><strong>24 个工具，一个入口</strong>：统一 WebUI 启动器按分类展示全部工具，一键打开，无需记脚本路径。</li>
+<li><strong>三种界面形态</strong>：独立 WebUI（浏览器里的完整工作台）、内嵌工具页（批量小工具的即开即用页面）、桌面窗口 / 命令行。</li>
+<li><strong>本地优先</strong>：所有文件都在本机处理；AI 能力可选，接入任意 OpenAI 兼容的视觉模型即可使用。</li>
+<li><strong>统一设计语言</strong>：启动器与各 WebUI 共用同一套暖纸色 / 深色双主题。</li>
 </ul>
-<hr />
-<h2 id="亮点">亮点</h2>
-<ul>
-<li><strong>统一 WebUI 启动器</strong> — FastAPI + uvicorn 后端 + 原生 JS 前端，暖纸色双主题、分类侧栏、卡片网格、实时搜索、按使用频次排序；有状态工具一键拉起独立窗口</li>
-<li><strong>无状态工具 Web 化</strong> — 9 个「跑一次就完事」的纯脚本工具（视频转图片 / 拆分 / 扩充 / 改帧率、标签提取、批量改名、TXT 格式化、提示词提取、文件夹批处理）在启动器内同标签页打开 <code>/t/&lt;id&gt;</code> 工具页：参数表单、系统对话框选路径、后台任务实时进度与日志、随时取消、结果一键复制；支持条件字段（如文件夹批处理选中操作后只显示该操作需要的参数）</li>
-<li><strong>图片配对工具 WebUI</strong> — 原 Tkinter 双面板配对工具搬进浏览器（独立 FastAPI 服务，默认 <code>http://127.0.0.1:8767/</code>）：对照浏览、标记、一键自动配对、原图对比模式、手动裁剪区域，以及完整的导出配置（尺寸 / 旋转 / 命名 / TXT / 预览拼接）全部保留</li>
-<li><strong>完整打标链路</strong> — 打标 → 预览核对 → 词频统计 / 批量修改 → 过滤 → 汇总，全部遵循「标签与媒体同名 <code>.txt</code>」约定</li>
-<li><strong>AI 能力可选</strong> — 通过 OpenAI 兼容接口接入 LM Studio / Ollama / vLLM / DeepSeek / SiliconCloud 等视觉语言模型；不配置也能用手动功能</li>
-<li><strong>配对与清洗</strong> — 双面板人工配对、2D 哈希 + NCC 自动找同源图、硬链接去重瘦身、原图统一库迁移</li>
-<li><strong>安全操作</strong> — 破坏性操作默认预览或二次确认；重命名三阶段可回滚；去重与迁移都留 manifest / 报告，可还原</li>
-<li><strong>界面统一</strong> — 图片打标器、图片配对工具、漫转写实控制台、统一启动器共用一套暖纸色 / 深色设计语言</li>
-</ul>
-<hr />
-<h2 id="快速开始">快速开始</h2>
-<h3 id="环境要求">环境要求</h3>
+<h2 id="界面预览">📸 界面预览</h2>
 <table>
 <thead>
 <tr>
-<th>项目</th>
-<th>要求</th>
+<th style="text-align: center;">统一启动器 · 浅色</th>
+<th style="text-align: center;">统一启动器 · 深色</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>操作系统</td>
-<td>Windows 10/11（部分 CLI 脚本可跨平台运行）</td>
-</tr>
-<tr>
-<td>Python</td>
-<td>3.11+</td>
-</tr>
-<tr>
-<td>包管理</td>
-<td><a href="https://docs.astral.sh/uv/">uv</a>（推荐）或 pip</td>
-</tr>
-<tr>
-<td>外部程序</td>
-<td><code>ffmpeg</code>（视频/音频相关工具）、<a href="https://github.com/comfyanonymous/ComfyUI">ComfyUI</a>（AI 批处理工具）</td>
+<td style="text-align: center;"><img alt="统一启动器 · 浅色主题" src="docs/screenshots/launcher-light.png" /></td>
+<td style="text-align: center;"><img alt="统一启动器 · 深色主题" src="docs/screenshots/launcher-dark.png" /></td>
 </tr>
 </tbody>
 </table>
-<h3 id="安装">安装</h3>
-<pre><code class="language-bash"># 任选其一
-uv sync                            # 新建环境：按 pyproject.toml + uv.lock 装齐
-uv sync --inexact                  # 已有环境：只补装，不清理手工装过的包
-pip install -r requirements.txt    # 不使用 uv 时
-</code></pre>
-<blockquote>
-<p>依赖已按 <code>tools/</code> 下实际 import 收敛：OpenCV 使用 <code>headless</code> 版，避免其自带 Qt 与 PyQt5 插件冲突；<code>tkinterdnd2</code> 提供拖拽导入，缺失时相关工具会静默降级为按钮选择。</p>
-</blockquote>
-<h3 id="启动">启动</h3>
-<pre><code class="language-bash"># 方式一：双击（Windows）
-启动工具集.bat
+<table>
+<thead>
+<tr>
+<th style="text-align: center;">内嵌工具页 · 文件夹批处理</th>
+<th style="text-align: center;">内嵌工具页 · 视频转图片（深色）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: center;"><img alt="文件夹批处理工具页" src="docs/screenshots/tool-folder-batch.png" /></td>
+<td style="text-align: center;"><img alt="视频转图片工具页" src="docs/screenshots/tool-video-to-image-dark.png" /></td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th style="text-align: center;">图片打标器 · WebUI</th>
+<th style="text-align: center;">图片配对工具 · WebUI</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: center;"><img alt="图片打标器 WebUI" src="docs/screenshots/image-tagger.png" /></td>
+<td style="text-align: center;"><img alt="图片配对工具 WebUI" src="docs/screenshots/image-pairing.png" /></td>
+</tr>
+</tbody>
+</table>
+<p><img src="docs/screenshots/image-crop.png" alt="图片批量裁剪 · 网页版" width="100%"></p>
+<p align="center"><sub>图片批量裁剪（网页版）· 纯浏览器运行，图片不会上传</sub></p>
 
-# 方式二：命令行
+<h2 id="工具一览">🧰 工具一览</h2>
+<p>形态说明：<code>WebUI</code> 独立浏览器工作台 · <code>启动器</code> 启动器内嵌工具页 · <code>网页</code> 单文件纯前端网页 · <code>GUI</code> 桌面窗口 · <code>CLI</code> 命令行脚本</p>
+<table>
+<thead>
+<tr>
+<th style="text-align: left;">分类</th>
+<th style="text-align: left;">工具</th>
+<th style="text-align: center;">形态</th>
+<th style="text-align: left;">功能</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td style="text-align: left;"><strong>打标 / 标签</strong></td>
+<td style="text-align: left;">图片打标器</td>
+<td style="text-align: center;"><code>WebUI</code></td>
+<td style="text-align: left;">网格浏览、标签编辑、AI 提示词生成、多选批量操作、导出重命名</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">视频打标器</td>
+<td style="text-align: center;"><code>GUI</code></td>
+<td style="text-align: left;">视频逐帧标注、AI 标签生成、片段裁剪导出、标签预设</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">标签预览管理器</td>
+<td style="text-align: center;"><code>GUI</code></td>
+<td style="text-align: left;">图片 / 视频混合浏览、标签编辑、拖拽导入、视频播放</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">词频统计工具</td>
+<td style="text-align: center;"><code>GUI</code></td>
+<td style="text-align: left;">标签词频统计排序、批量替换、AI 重新生成</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">图片视频标签过滤</td>
+<td style="text-align: center;"><code>GUI</code></td>
+<td style="text-align: left;">缩略图网格按标签筛选、多选批量导出或删除</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">数据集标签提取</td>
+<td style="text-align: center;"><code>启动器</code></td>
+<td style="text-align: left;">递归汇总目录下所有 txt 标签为单个文本文件</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>图片处理</strong></td>
+<td style="text-align: left;">图片缩放工具</td>
+<td style="text-align: center;"><code>GUI</code></td>
+<td style="text-align: left;">拖拽导入、批量压缩到指定体积、质量 / 分辨率调节</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">图片过滤工具</td>
+<td style="text-align: center;"><code>GUI</code></td>
+<td style="text-align: left;">AI 按自定义条件 YES / NO 筛选图片</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">图片批量裁剪</td>
+<td style="text-align: center;"><code>网页</code></td>
+<td style="text-align: left;">多比例裁剪预设、拖拽导入、ZIP 打包导出、纯浏览器运行</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>视频处理</strong></td>
+<td style="text-align: left;">视频转图片</td>
+<td style="text-align: center;"><code>启动器</code></td>
+<td style="text-align: left;">逐帧导出 PNG 序列，支持单文件 / 整个文件夹</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">视频拆分工具</td>
+<td style="text-align: center;"><code>启动器</code></td>
+<td style="text-align: left;">按指定秒数切分视频并保留音频</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">视频时长扩充</td>
+<td style="text-align: center;"><code>启动器</code></td>
+<td style="text-align: left;">重复帧拉伸到目标时长（默认 5 秒 / 16fps）</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">批量修改帧率</td>
+<td style="text-align: center;"><code>启动器</code></td>
+<td style="text-align: left;">批量调整视频帧率（默认 30fps），保留音频流</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>配对工具</strong></td>
+<td style="text-align: left;">图片配对工具</td>
+<td style="text-align: center;"><code>WebUI</code></td>
+<td style="text-align: left;">双面板对照浏览、手动 / 自动配对、对比模式、裁剪与批量导出</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">相似度配对工具</td>
+<td style="text-align: center;"><code>GUI</code></td>
+<td style="text-align: left;">自动查找内容相近的图片，支持一对多导出</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>文件处理</strong></td>
+<td style="text-align: left;">文件夹批处理工具</td>
+<td style="text-align: center;"><code>启动器</code></td>
+<td style="text-align: left;">拆分大文件夹、扁平化、按名称提取文件夹、打乱文件名（图片与标签同组）</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">批量改文件名</td>
+<td style="text-align: center;"><code>启动器</code></td>
+<td style="text-align: left;">批量删除文件名中的指定后缀，可自定义列表</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">TXT 逗号分隔转换</td>
+<td style="text-align: center;"><code>启动器</code></td>
+<td style="text-align: left;">中文逗号转英文并清除空格</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">硬链接去重瘦身</td>
+<td style="text-align: center;"><code>CLI</code></td>
+<td style="text-align: left;">相同图片合并为硬链接释放空间，可还原</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">原图统一库迁移</td>
+<td style="text-align: center;"><code>CLI</code></td>
+<td style="text-align: left;">control 原图收进统一原图库并硬链接回原位置</td>
+</tr>
+<tr>
+<td style="text-align: left;"><strong>ComfyUI AI 工具</strong></td>
+<td style="text-align: left;">批量动漫转写实</td>
+<td style="text-align: center;"><code>CLI</code></td>
+<td style="text-align: left;">浏览器控制的批处理台：参数预设、任务控制、双图对比浏览</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">批量图片放大</td>
+<td style="text-align: center;"><code>GUI</code></td>
+<td style="text-align: left;">连接 ComfyUI 使用 SeedVR2 批量放大、断点续跑</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">提示词提取</td>
+<td style="text-align: center;"><code>启动器</code></td>
+<td style="text-align: left;">从 ComfyUI 生成的 PNG / 视频中提取提示词并写出 txt</td>
+</tr>
+<tr>
+<td style="text-align: left;"></td>
+<td style="text-align: left;">插帧工具</td>
+<td style="text-align: center;"><code>CLI</code></td>
+<td style="text-align: left;">连接 ComfyUI 使用 VHS 节点提升视频流畅度</td>
+</tr>
+</tbody>
+</table>
+<h2 id="快速开始">🚀 快速开始</h2>
+<h3 id="环境要求">环境要求</h3>
+<ul>
+<li>Windows 10 / 11</li>
+<li>Python 3.11+</li>
+<li>可选：<a href="https://ffmpeg.org/">ffmpeg</a>（视频拆分、批量修改帧率等需要，加入系统 <code>PATH</code> 即可）</li>
+<li>可选：<a href="https://github.com/comfyanonymous/ComfyUI">ComfyUI</a>（仅 ComfyUI 系列工具需要）</li>
+</ul>
+<h3 id="安装">安装</h3>
+<pre><code class="language-bash">git clone https://github.com/starryflame/Ai_visual_processing_tools.git
+cd Ai_visual_processing_tools
+
+# 推荐：使用 uv（https://docs.astral.sh/uv/）
+uv sync
+
+# 或使用 pip
+pip install -r requirements.txt
+</code></pre>
+<h3 id="启动">启动</h3>
+<pre><code class="language-bash">uv run toolkit_launcher.py
+# 或
 python toolkit_launcher.py
 </code></pre>
-<p>启动器本身也是网页应用（后端 FastAPI + uvicorn）：启动后自动在浏览器打开 <code>http://127.0.0.1:8770/</code>（<code>--port</code> 指定端口，<code>--no-browser</code> 不自动开浏览器）。批处理会先检查 <code>.venv\Scripts\python.exe</code>，缺失时提示先执行 <code>uv sync</code>。</p>
-<h3 id="配置-ai-服务">配置 AI 服务</h3>
-<p>打标、AI 图片筛选通过 <strong>OpenAI 兼容接口</strong> 调用视觉语言模型。在对应工具的 <code>config.ini</code> 中填写：</p>
-<pre><code class="language-ini">api_base_url = http://127.0.0.1:1234/v1   # 多数服务需要 /v1 后缀
-api_key = ollama                           # 本地服务通常为 ollama 或 EMPTY
-model_name = qwen/qwen3.5-27b
-</code></pre>
-<p>未配置 AI 服务时，标注、筛选、配对等工具的<strong>手动功能仍可正常使用</strong>。</p>
-<hr />
-<h2 id="统一启动器">统一启动器</h2>
-<p><code>toolkit_launcher.py</code> · <code>launcher/</code> · FastAPI + uvicorn + 原生 JS，默认 <code>http://127.0.0.1:8770/</code></p>
-<ul>
-<li><strong>双主题界面</strong>：暖纸色 / 深色一键切换（记住选择），左侧分类导航 + 卡片网格，窄屏自适应</li>
-<li><strong>卡片信息</strong>：彩色图标、名称、描述、<code>WEB</code> / <code>GUI</code> / <code>CLI</code> 徽章、使用次数与操作按钮；文件缺失自动置灰</li>
-<li><strong>同标签页 Web 工具</strong>：9 个无状态工具标记 <code>WEB</code>，点击 <strong>打开</strong> 直接跳到 <code>/t/&lt;id&gt;</code> 工具页（不新开窗口、不发 <code>/api/launch</code>）；工具页采用「顶部导航 + 工具名片 + 双栏卡片」布局：大号主色图标与标题、使用步骤提示、宽松的参数表单、后端弹 Windows 原生对话框选路径、后台任务进度条 / 终端风格实时日志 / 取消 / 结果统计卡片，左上角「工具箱」返回原页面；表单字段可用 <code>when</code> 声明条件显示（<code>{"field": "operation", "in": ["split"]}</code>），未激活的字段不提交也不做必填校验</li>
-<li><strong>实时搜索</strong>：顶部搜索框（按 <code>/</code> 聚焦）按工具名、描述、分类过滤，<code>Esc</code> 清空</li>
-<li><strong>使用频次排序</strong>：使用次数记在 <code>launcher_usage.json</code>，常用的分类与卡片自动靠前（打开 Web 工具页计一次）</li>
-<li><strong>有状态 WebUI 工具独立进程</strong>：图片打标器、图片配对工具、漫转写实、GUI 与 CLI 仍用 <code>subprocess.Popen</code> 拉起；独立 WebUI 在控制台窗口运行本地服务并自动打开浏览器，GUI 工具 <code>CREATE_NO_WINDOW</code>，CLI 工具 <code>CREATE_NEW_CONSOLE</code>，<strong>关闭启动器页面不会连带结束已启动的工具</strong></li>
-<li><strong>路径自适应</strong>：全部基于项目根目录解析，换盘符 / 换机器无需改代码；<code>.html</code> 工具直接用默认浏览器打开</li>
-<li><strong>退出</strong>：网页右上角 ⏻ 二次确认后先取消运行中的 Web 工具任务，再停止本地服务；也可在控制台按 <code>Ctrl+C</code> / 关闭窗口</li>
-</ul>
-<hr />
-<h2 id="工具总览">工具总览</h2>
-<p><strong>共 24 个工具：8 个桌面 GUI + 12 个 Web + 4 个命令行脚本。</strong></p>
-<p>类型：<code>Web</code> 启动器内网页工具 / 独立 WebUI（浏览器打开）· <code>GUI</code> 桌面界面 · <code>CLI</code> 交互式脚本</p>
+<p>Windows 下也可以直接双击 <code>启动工具集.bat</code>。启动后会自动打开 <code>http://127.0.0.1:8770/</code>。</p>
 <table>
 <thead>
 <tr>
-<th>分类</th>
-<th>工具</th>
-<th style="text-align: center;">类型</th>
-<th>一句话说明</th>
-<th>入口</th>
+<th style="text-align: left;">参数</th>
+<th style="text-align: left;">说明</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>打标 / 标签</td>
-<td>图片打标器（WebUI）</td>
-<td style="text-align: center;"><code>Web</code></td>
-<td>网格浏览、标签编辑、AI 提示词、多选批量、导出重命名</td>
-<td><code>tools/tagging/image_tagger/main.py</code></td>
+<td style="text-align: left;"><code>--port 9000</code></td>
+<td style="text-align: left;">指定启动器端口（默认 8770）</td>
 </tr>
 <tr>
-<td></td>
-<td>视频打标器</td>
-<td style="text-align: center;"><code>GUI</code></td>
-<td>帧级标注、AI 预设标签、片段裁剪导出</td>
-<td><code>tools/tagging/video_tagger/code/video_tagger.py</code></td>
+<td style="text-align: left;"><code>--no-browser</code></td>
+<td style="text-align: left;">启动后不自动打开浏览器</td>
 </tr>
 <tr>
-<td></td>
-<td>标签预览管理器</td>
-<td style="text-align: center;"><code>GUI</code></td>
-<td>图片/视频混合浏览、标签编辑、双击删除</td>
-<td><code>tools/tagging/label_manager/pic_video_label_manager.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>词频统计工具</td>
-<td style="text-align: center;"><code>GUI</code></td>
-<td>标签词频排序、批量替换、AI 重新生成</td>
-<td><code>tools/tagging/word_frequency/词频统计.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>图片视频标签过滤</td>
-<td style="text-align: center;"><code>GUI</code></td>
-<td>按标签筛选、多选批量导出或删除</td>
-<td><code>tools/tagging/label_filter/label_filter_ui.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>数据集标签提取</td>
-<td style="text-align: center;"><code>Web</code></td>
-<td>递归汇总目录下全部 txt 标签，写成单个文本</td>
-<td><code>tools/tagging/label_extractor/label_extractor.py</code></td>
-</tr>
-<tr>
-<td>图片处理</td>
-<td>图片缩放工具</td>
-<td style="text-align: center;"><code>GUI</code></td>
-<td>批量压缩到指定文件大小</td>
-<td><code>tools/image_processing/image_resizer/image_resizer.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>图片过滤工具</td>
-<td style="text-align: center;"><code>GUI</code></td>
-<td>AI 按自定义条件 YES / NO 筛选</td>
-<td><code>tools/image_processing/image_filter/main.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>图片批量裁剪（网页版）</td>
-<td style="text-align: center;"><code>Web</code></td>
-<td>多比例裁剪、ZIP 导出、纯浏览器运行</td>
-<td><code>tools/image_processing/image_crop/batch_image_crop_offline.html</code></td>
-</tr>
-<tr>
-<td>视频处理</td>
-<td>视频转图片</td>
-<td style="text-align: center;"><code>Web</code></td>
-<td>逐帧导出 PNG 图片序列，支持单文件 / 文件夹</td>
-<td><code>tools/video_processing/video_to_image/视频转图片.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>视频拆分工具</td>
-<td style="text-align: center;"><code>Web</code></td>
-<td>按秒切割并保留音频（ffmpeg 流复制）</td>
-<td><code>tools/video_processing/video_splitter/通用拆分视频.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>视频时长扩充</td>
-<td style="text-align: center;"><code>Web</code></td>
-<td>重复帧拉伸到目标时长（默认 5s / 16fps）</td>
-<td><code>tools/video_processing/video_extender/扩充视频时长.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>批量修改帧率</td>
-<td style="text-align: center;"><code>Web</code></td>
-<td>ffmpeg 批量改 FPS，原地替换</td>
-<td><code>tools/video_processing/frame_rate_changer/frame_rate_changer.py</code></td>
-</tr>
-<tr>
-<td>配对工具</td>
-<td>图片配对工具（WebUI）</td>
-<td style="text-align: center;"><code>Web</code></td>
-<td>双面板对照浏览、标记、一键自动配对、裁剪与批量导出</td>
-<td><code>tools/pairing/image_pairing/main.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>相似度配对工具</td>
-<td style="text-align: center;"><code>GUI</code></td>
-<td>2D 哈希 + NCC 自动找同源图</td>
-<td><code>tools/pairing/similarity_pairing/main.py</code></td>
-</tr>
-<tr>
-<td>文件处理</td>
-<td>文件夹批处理工具</td>
-<td style="text-align: center;"><code>Web</code></td>
-<td>拆分 / 展平 / 按名称提取 / 打乱（图片与标签同组）</td>
-<td><code>tools/file_operations/folder_batch/folder_batch.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>批量改文件名</td>
-<td style="text-align: center;"><code>Web</code></td>
-<td>删除文件名中的指定后缀，可自定义列表</td>
-<td><code>tools/file_operations/batch_rename/batch_rename.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>TXT 逗号分隔转换</td>
-<td style="text-align: center;"><code>Web</code></td>
-<td>中文逗号转英文并去空格</td>
-<td><code>tools/file_operations/txt_formatter/txt_formatter.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>硬链接去重瘦身</td>
-<td style="text-align: center;"><code>CLI</code></td>
-<td>SHA-256 相同图片合并为硬链接，可还原</td>
-<td><code>tools/file_operations/hardlink_dedup/hardlink_dedup.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>原图统一库迁移</td>
-<td style="text-align: center;"><code>CLI</code></td>
-<td>control 原图收进原图库并硬链接回原位置</td>
-<td><code>tools/file_operations/control_pool/control_pool_migrate.py</code></td>
-</tr>
-<tr>
-<td>ComfyUI AI 工具</td>
-<td>批量动漫转写实（网页控制台）</td>
-<td style="text-align: center;"><code>CLI</code></td>
-<td>批处理参数、任务控制、对比浏览、重生成（控制台启动）</td>
-<td><code>tools/comfyui/batch_anime2real_viewer.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>批量图片放大（SeedVR2）</td>
-<td style="text-align: center;"><code>GUI</code></td>
-<td>SeedVR2 批量放大，断点续跑</td>
-<td><code>tools/comfyui/batch_image_upscale.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>提示词提取</td>
-<td style="text-align: center;"><code>Web</code></td>
-<td>从 PNG / 视频元数据反查工作流提示词</td>
-<td><code>tools/comfyui/提示词提取.py</code></td>
-</tr>
-<tr>
-<td></td>
-<td>插帧工具</td>
-<td style="text-align: center;"><code>CLI</code></td>
-<td>ComfyUI VHS 节点视频插帧</td>
-<td><code>tools/comfyui/插帧.py</code></td>
+<td style="text-align: left;"><code>--host 0.0.0.0</code></td>
+<td style="text-align: left;">允许局域网访问（注意：可借本机拉起工具）</td>
 </tr>
 </tbody>
 </table>
-<hr />
-<h2 id="工具详解">工具详解</h2>
-<h3 id="打标与标签">打标与标签</h3>
-<p>数据生产的核心链路：<strong>打标 → 预览核对 → 词频 / 批量修改 → 过滤筛除 → 汇总</strong>。标签写在图片 / 视频<strong>同名的 <code>.txt</code></strong> 中。</p>
-<h4 id="图片打标器webui">图片打标器（WebUI）</h4>
-<p><code>tools/tagging/image_tagger/</code> · Flask + 原生 JS · 默认 <code>http://127.0.0.1:8766/</code>（<code>--port / --host / --no-browser</code>）</p>
-<p>浏览器内的打标工作台，图片与同名 <code>.txt</code> 始终留在原目录。</p>
+<h2 id="使用方式">🧭 使用方式</h2>
 <ul>
-<li><strong>图库</strong>：自然排序、两列 / 紧凑三列、搜索与已打标筛选；<code>Ctrl+单击</code> 逐个多选、<code>Shift+单击</code> 连续范围、<code>Ctrl+A</code> 选中当前筛选结果</li>
-<li><strong>标签 dock</strong>：chips 就地编辑、拖拽重排、<code>×</code> 移除；支持一次粘贴多个标签（逗号 / 换行分隔），输入时提示图库已有标签；修改即时串行保存</li>
-<li><strong>多选批量</strong>：选中 ≥ 2 张时切换为批量操作条——统一添加标签、套用预设组、批量 AI 生成、批量删除</li>
-<li><strong>AI 提示词</strong>：兼容任意 OpenAI 格式 <code>/v1</code> 服务（长边 ≤1024 的 base64 输入），后台任务可看进度、当前文件与日志；<code>think</code> 清理、过滤词 / 过短 / 过长自动重试最多 10 次</li>
-<li><strong>统计与预设</strong>：右栏按范围（当前图片 / 已选 / 全库只读）显示标签统计；预设组卡片一键整组套用</li>
-<li><strong>整理</strong>：导出为「复制 + 改名」（前缀 + 起始编号 + 可选打乱）、三阶段安全重命名（失败自动回滚）、二次确认删除</li>
-<li><strong>配置与数据</strong>：<code>code/config.ini</code>（<code>[OLLAMA]</code>、<code>[PROMPTS]</code>、<code>[FILTER_WORDS]</code>、<code>[MAX_CAPTION_LENGTH]</code>，命名配置以 <code>named-*</code> 存回同一文件）；运行期 <code>code/presets.json</code>、<code>code/workspace_state.json</code>、<code>.cache/image_tagger/thumbs/</code>（缩略图缓存，可删）</li>
+<li><strong>统一启动器</strong>：按分类浏览全部工具，<code>/</code> 快速聚焦搜索，浅色 / 深色主题一键切换，常用工具自动靠前。</li>
+<li><strong>内嵌工具页</strong>：批量小工具点击「打开」后在当前页面进入工具页——填写参数 → 开始运行 → 查看实时进度与日志 → 得到结果统计，任务可随时取消。</li>
+<li><strong>独立 WebUI</strong>：图片打标器、图片配对工具、漫转写实控制台会在独立窗口中启动本地服务并自动打开浏览器，关闭启动器不影响它们。</li>
+<li><strong>桌面 GUI / CLI</strong>：与普通桌面软件一致，在独立窗口或控制台运行。</li>
 </ul>
-<h4 id="视频打标器">视频打标器</h4>
-<p><code>tools/tagging/video_tagger/</code> · Tkinter（详见该目录 <code>README.md</code>）</p>
-<p>帧级视频标注：空格播放 / 暂停，<code>A</code> / <code>D</code> 设起止帧，输入标签添加标记；支持手动与 AI 生成两类预设标签、自动分段识别、批量重新生成、导出 mp4 + txt。AI 提示词独立存放在 <code>code/video_prompt.txt</code>，配置在 <code>code/config.ini</code>。</p>
-<h4 id="标签预览管理器">标签预览管理器</h4>
-<p><code>tools/tagging/label_manager/</code> · PyQt5</p>
-<p>图片与视频混合浏览、标签查看与编辑的轻量核对工具：递归加载图片 + 视频、上下切换自动保存、双击确认删除（同时删关联标签）、QTimer 播放与进度条拖拽、<strong>动画 WebP 完整播放</strong>；自动查找 / 创建 <code>.txt / .xml / .json / .csv</code> 标签并提示保存状态。</p>
-<h4 id="词频统计工具">词频统计工具</h4>
-<p><code>tools/tagging/word_frequency/</code> · Tkinter</p>
-<p>加载数据集全部标签做词频排序，定位高频 / 异常标签；支持搜索、批量替换、删除，并可调用视觉模型对选中图片<strong>重新生成标签</strong>。</p>
-<h4 id="图片视频标签过滤">图片视频标签过滤</h4>
-<p><code>tools/tagging/label_filter/</code> · PyQt5</p>
-<p>源文件夹 ↔ 目标文件夹双面板手动筛图：缩略图异步生成（视频取首帧封面）、逐张预览、复制到目标（自动带上同名 <code>.txt</code>）、双击确认删除当前媒体、内嵌视频播放与进度拖拽。</p>
-<h4 id="数据集标签提取">数据集标签提取</h4>
-<p><code>tools/tagging/label_extractor/label_extractor.py</code> · Web 工具（启动器内 <code>/t/label_extract</code>）</p>
-<p>在工具页填入<strong>源文件夹</strong>与<strong>目标文件夹</strong>（目标不存在会自动创建），递归收集源目录下所有 <code>.txt</code> 标签内容，按顺序合并写入 <code>extracted_content_&lt;时间戳&gt;.txt</code>，每个文件内容后空两行，完成后页面直接给出结果统计与文本预览。原脚本仍可单独在命令行运行。</p>
-<h3 id="图片处理">图片处理</h3>
-<h4 id="图片缩放工具">图片缩放工具</h4>
-<p><code>tools/image_processing/image_resizer/</code> · PyQt5</p>
-<p>拖拽文件夹导入，把图片批量压到指定文件大小以下（不达标时自动降级）：</p>
-<table>
-<thead>
-<tr>
-<th>格式</th>
-<th>策略</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>JPEG</td>
-<td>二分搜索 <code>quality</code>（10–100）；<code>quality ≤ 15</code> 仍超标则继续缩小尺寸</td>
-</tr>
-<tr>
-<td>PNG</td>
-<td>二分搜索 <code>compress_level</code>（1–9）</td>
-</tr>
-<tr>
-<td>WebP</td>
-<td><code>quality</code> 二分 + <code>method=2</code></td>
-</tr>
-</tbody>
-</table>
-<p>支持覆盖原图或输出到指定目录，逐文件结果列表（✓ / ⏭ / ✗），重名自动加序号。</p>
-<h4 id="图片过滤工具ai-筛选">图片过滤工具（AI 筛选）</h4>
-<p><code>tools/image_processing/image_filter/main.py</code> · Tkinter + tkinterdnd2</p>
-<p>用一句话描述条件（如"画面中有水印""人物是正面"），由视觉模型逐张判断 <strong>是 / 不是</strong>：预设条件 + 自定义条件、异步批量判定、进度与实时日志、结果着色、手动确认覆盖、"全部导出确认项"批量复制。配置 <code>config.ini</code> 的 <code>[MODEL]</code> 与 <code>[FILTER]</code> 段。</p>
-<h4 id="图片批量裁剪网页版">图片批量裁剪（网页版）</h4>
-<p><code>tools/image_processing/image_crop/batch_image_crop_offline.html</code> · 单文件网页</p>
-<p>双击或从启动器打开即可，无需安装依赖，图片只在本机浏览器内处理。</p>
-<table>
-<thead>
-<tr>
-<th>能力</th>
-<th>说明</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>比例</td>
-<td>自由 / 1:1 / 4:3 / 3:4 / 16:9 / 9:16 / 3:2 / 2:3 / 4:5 / 1.91:1</td>
-</tr>
-<tr>
-<td>形状</td>
-<td>矩形 / 圆形 / 圆角（半径可调）</td>
-</tr>
-<tr>
-<td>模式</td>
-<td>统一裁剪（同一区域套用到全部）或逐张手动裁剪</td>
-</tr>
-<tr>
-<td>输出</td>
-<td>JPEG / PNG / WebP，文件名模板支持原名、序号、宽、高、日期；ZIP 打包下载</td>
-</tr>
-<tr>
-<td>界面</td>
-<td>明暗主题切换，实时输出预览</td>
-</tr>
-</tbody>
-</table>
-<blockquote>
-<p>ZIP 打包使用 CDN 上的 JSZip：完全离线首次打开时裁剪仍可用，但"打包下载"会提示库未加载。</p>
-</blockquote>
-<h3 id="视频处理">视频处理</h3>
-<p>四个工具均已 <strong>Web 化</strong>：在启动器卡片点 <strong>打开</strong> 进入 <code>/t/&lt;id&gt;</code> 工具页（同标签页跳转），路径可用文本框直接粘贴或点按钮弹 Windows 系统对话框选择；提交后任务在启动器后台线程执行，实时显示进度条、当前步骤与日志，可随时「取消任务」，完成后给出结果摘要。原脚本保持未改动，仍可在命令行独立运行。</p>
-<table>
-<thead>
-<tr>
-<th>工具</th>
-<th>参数</th>
-<th>功能</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>视频转图片</td>
-<td>视频或文件夹路径、每秒张数（默认 1）、输出文件夹（<strong>绝对路径</strong>，如 <code>J:\save\frames</code>，不存在自动创建）</td>
-<td>OpenCV 逐帧导出 PNG 序列（<code>&lt;原名&gt;_&lt;六位编号&gt;.png</code>）；单文件与文件夹模式都直接输出到指定的绝对路径文件夹，文件夹模式按视频顺序处理（每个视频预留 100000 编号空间）；填写相对路径会被前端与后端同时拦截并提示</td>
-</tr>
-<tr>
-<td>视频拆分工具</td>
-<td>视频文件路径、分割间隔秒数</td>
-<td>按秒切分为 <code>&lt;原名&gt;_segments/&lt;原名&gt;_part_001.mp4</code> 等片段，保留音频（ffmpeg <code>-c copy</code> 流复制，不重新编码）</td>
-</tr>
-<tr>
-<td>视频时长扩充</td>
-<td>视频文件夹路径（递归）、目标帧率（默认 16）、目标时长（默认 5 秒）</td>
-<td>对时长不足的视频通过重复帧拉伸到目标时长并统一帧率，<strong>原地替换原文件</strong>；已够长的视频跳过；逐条列出处理 / 跳过 / 失败数量</td>
-</tr>
-<tr>
-<td>批量修改帧率</td>
-<td>视频文件夹路径（当前层级）、目标帧率（默认 30）</td>
-<td>ffmpeg <code>fps</code> 滤镜批量改帧率，音频流直接复制；<strong>成功后原地替换原文件</strong>，失败自动清理临时文件</td>
-</tr>
-</tbody>
-</table>
-<h3 id="配对工具">配对工具</h3>
-<h4 id="图片配对工具webui">图片配对工具（WebUI）</h4>
-<p><code>tools/pairing/image_pairing/</code> · FastAPI + uvicorn + 原生 JS · 默认 <code>http://127.0.0.1:8767/</code>（<code>--port / --host / --no-browser</code>，也可双击 <code>启动图片配对工具.bat</code>）</p>
-<p>浏览器里的双面板配对工作台（暖纸色 / 深色两套主题）：左侧对照图、右侧目标图，逐张核对、标记并导出。原 Tkinter 版已移除，界面与打标器、漫转写实控制台保持同一套设计语言。</p>
-<ul>
-<li><strong>打开</strong>：左右面板头部的文件夹按钮（弹 Windows 原生对话框），也可点铅笔手动粘贴路径；smart 识别同一文件夹里的 <code>N_start.* / N_end.*</code> 命名或 <code>control/ + target/</code> 子目录时自动双填两侧，否则只加载到当前一侧；顶栏左侧的文件夹按钮（或铅笔）设置导出文件夹</li>
-<li><strong>拖放打开</strong>：整个窗口都接受拖放，悬停时显示全屏拖放提示并高亮目标面板（拖到左侧预览 → 左栏、右侧预览 → 右栏、其他位置 → 自动识别）。拖入路径文字或 <code>file:///…</code> 链接（可带引号）直接打开；直接从资源管理器拖入文件夹 / 文件时，浏览器出于安全限制只给名字，本地服务会按名称<strong>自动定位并直接打开</strong>——先在已打开面板、导出目录的父 / 祖父 / 同级目录里找同名文件夹，没命中再有界扫描本机固定盘（限制深度、约 3.5 秒预算，跳过系统目录、<code>AppData</code>、<code>node_modules</code>、<code>.git</code> 等；环境变量 <code>IMAGE_PAIRING_EXTRA_ROOTS</code> 可用 <code>;</code> 追加优先扫描的根目录），找到后提示「已自动定位文件夹「xxx」：&lt;完整路径&gt;」；只有确实找不到时才会自动弹出 Windows 文件夹选择窗口（已定位到最接近的目录，直接选中即可，不用输入路径），取消则放弃打开</li>
-<li><strong>浏览</strong>：右侧竖排按钮「上一张 / 下一张」同步切换并<strong>直接跳到配对展示</strong>：优先右侧配合左侧（左图前进一张，右图跳到它的配对项），左侧走不了或无配对时再让右侧前进、左侧跳到它的配对项；两边都匹配不到时保持当前图片并弹出自动消失的「左右都匹配不到」提示。各侧面板仍有各自的 刷新 / 上一张 / 下一张（只动本侧）；「乱序读取」默认沿用漫转写实最近一次的乱序设置，开启后右栏按左栏顺序对齐；左右预览紧贴拼接（左图靠右、右图靠左）；预览支持滚轮围绕光标缩放 10%–500%、拖拽平移、双击复位，相邻图片预取；缩略图由后端 LRU 缓存（256 MB）</li>
-<li><strong>列表与对齐</strong>：点击任一行，另一侧按 同名 → 同主文件名 → <code>N_start↔N_end</code> 自动对齐；状态栏显示当前序号 / 分辨率 / 大小</li>
-<li><strong>标记</strong>：<code>←</code> 标记 / <code>→</code> 取消（橙色高亮，已导出的配对显示绿色，图例见列表顶部）</li>
-<li><strong>对比模式</strong>：「对比模式」按钮或 <code>Tab</code> 全屏后把左右图叠加在同一块画布，红线中线跟随鼠标拖拽，<code>Shift+←/→</code> 每次 ±3% 微调；对比模式下 <code>Tab</code> 不生效，<code>Esc</code> 或「退出对比」返回</li>
-<li><strong>单图模式</strong>：「单图模式」按钮后仅居中保留一个面板，只展示左侧列表的图片；对比、覆盖、标记、导出、一键自动配对等配对操作全部屏蔽，只保留上一张 / 下一张切图与删除（<code>Backspace</code> 只删左侧当前图），右侧竖排按钮此时也改为单图导航；<code>Esc</code> 或再次点击按钮退出</li>
-<li><strong>全屏</strong>：<code>Tab</code> 隐藏顶栏、列表、状态栏，只保留左右预览与最小提示（单图模式下同样可用）</li>
-<li><strong>删除与覆盖</strong>：<code>Backspace</code> 两次确认同步删除当前左右两张图（一并清理同名 <code>.txt</code>；start/end 共用的 <code>N.txt</code> 仅当另一侧图片也已不存在时才删）；面板 🗑 可只删单侧；「左图覆盖右图」二次确认后把左图写入右侧原路径</li>
-<li><strong>导出当前配对</strong>：顶栏「导出配对」</li>
-<li>未勾选「导出时询问处理选项」：直接复制原图。start/end 格式按下一个空闲序号写成 <code>N_start / N_end</code>（保留源扩展名）并复制共用 <code>N.txt</code>；control/target 格式左右同名保留原名、否则写成 <code>pair_NNN</code>（并复制源 TXT）。导出后按钮置灰，切换图片后可再次导出</li>
-<li>勾选后弹出 <strong>导出配置</strong> 对话框，全部选项保留：<ul>
-<li>图片尺寸处理：<code>调整为两者中较小的宽高值</code> / <code>转为 1:1 正方形（裁剪，横图居中，竖图可选上 / 中 / 下）</code> / <code>转为 1:1 正方形（白色背景填充）</code> / <code>统一调整为指定分辨率（直接缩放）</code></li>
-<li>输出分辨率：自定义 宽 × 高（留空沿用处理后的原始尺寸；只填一半或非正整数会提示并阻止提交）</li>
-<li>文件命名方式：start/end 模式两两命名 <code>N_start / N_end</code>，可填 <strong>TXT 内容</strong> 写入 <code>N.txt</code>（留空则复制源文件夹的 <code>N.txt</code>）；control/target 模式可选 保留原始文件名（统一 <code>.png</code>）或 按序号重命名 <code>pair_001.png…</code></li>
-<li>裁剪区域：勾选「使用手动裁剪区域」后点「设置区域」在左侧当前图上框选——拖拽移动、拉四角缩放、比例预设 <code>1:1 / 4:3 / 16:9 / 3:2 / 9:16</code> 或自定义「宽:高」，按相同比例应用到两张图</li>
-<li>数据增强：每个图片对导出 4 个旋转版本（0° / 90° / 180° / 270°，文件名加 <code>_r90 / _r180 / _r270</code> 后缀）</li>
-<li>对话框底部实时显示「将导出 N 对图片」</li>
-</ul>
-</li>
-<li><strong>一键自动配对</strong>：扫描两侧文件夹（同名 stem 或 <code>N_start↔N_end</code> 数字配对，start/end 优先），弹出同一套导出配置，额外提供「仅导出已手动标记的配对」与「随机打乱顺序」（同时重排已有 <code>pair_</code> / <code>_rNNN</code> 文件及配套 TXT）；导出在后台线程池执行，页面显示进度条、进度弹窗（当前步骤 / 成功失败计数），完成后弹出结果摘要（成功 / 失败数量与输出目录）</li>
-<li><strong>配对预览拼接图</strong>：开关「生成配对预览图」后，导出时把左右图横向拼接保存到 <code>配对预览/</code> 子目录（随旋转版本一起生成）</li>
-<li><strong>快捷键</strong>：<code>Tab</code> 全屏 · <code>↑ / ↓</code> 同步切换并跳到配对（焦点在列表时只移动该侧并自动对齐另一侧；单图模式下为左侧上一张 / 下一张）· <code>← / →</code> 标记 / 取消（单图模式下禁用）· <code>Shift+←/→</code> 对比中线微调 · <code>Backspace</code> 同步删除（再按一次确认；单图模式只删左侧当前图）· <code>Esc</code> 关闭对话框 / 退出全屏 / 退出单图模式；右上角键盘图标可随时查看快捷键表</li>
-<li><strong>偏好与退出</strong>：开关偏好（start/end 命名、导出时询问、生成配对预览）与主题保存在浏览器 <code>localStorage</code>；右上角 ⏻ 二次确认后停止本地服务</li>
-</ul>
-<h4 id="相似度配对工具">相似度配对工具</h4>
-<p><code>tools/pairing/similarity_pairing/main.py</code> · Tkinter + tkinterdnd2</p>
-<p>在海量图片中为每张左图找出内容相近的右图（典型场景：动漫原图 → 真人写实图），支持一对多。</p>
-<ul>
-<li><strong>匹配算法</strong>：粗筛用 2D dHash + DCT pHash 汉明距离 + HSV 直方图卡方距离（全向量化）；精排用灰度梯度幅值 NCC，只对 Top 候选计算</li>
-<li><strong>性能</strong>：右图集合索引一次后逐张查询（毫秒级），特征缓存到 <code>.cache/</code>，重复运行秒出</li>
-<li><strong>去重</strong>：左侧多文件夹可先按 dHash 严格去重并另存，避免硬线条图重复参与</li>
-<li><strong>导出</strong>：一对多复制（左图按匹配数量复制、右图逐张复制）并写出 <code>pairs.csv</code> 清单</li>
-</ul>
-<h3 id="文件处理">文件处理</h3>
-<h4 id="文件夹批处理工具">文件夹批处理工具</h4>
-<p><code>tools/file_operations/folder_batch/folder_batch.py</code> · Web 工具（<code>/t/folder_batch</code>）</p>
-<p>在工具页先选<strong>操作类型</strong>，下方只显示该操作需要的参数（表单条件字段 <code>when</code> 联动），原 PyQt5 版的 4 个 Tab 能力全部保留：</p>
-<table>
-<thead>
-<tr>
-<th>操作</th>
-<th>参数</th>
-<th>功能</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>1 · 拆分大文件夹</td>
-<td>源文件夹、每个子文件夹最大文件数（默认 1000，≥ 10）</td>
-<td>按主文件名分组（<code>image_001.jpg ↔ image_001.txt ↔ image_001.mp4</code> 算一组），随机打乱组顺序后拆成 <code>&lt;源目录名&gt;_part_1</code>、<code>_part_2</code>…；同一组不会被拆散，目标已存在时跳过不覆盖</td>
-</tr>
-<tr>
-<td>2 · 扁平化文件夹结构</td>
-<td>源文件夹</td>
-<td>递归把子目录里的文件移到根目录，重名自动加 <code>_1</code>、<code>_2</code>…，自底向上清理空文件夹</td>
-</tr>
-<tr>
-<td>3 · 按名称提取文件夹</td>
-<td>源文件夹、要提取的文件夹名称、目标文件夹（不存在自动创建）</td>
-<td>递归查找所有同名文件夹，依次复制到目标目录并编号 <code>&lt;名称&gt;_1</code>、<code>_2</code>…；目标位于源目录内部时自动跳过，不会递归复制</td>
-</tr>
-<tr>
-<td>4 · 打乱文件名</td>
-<td>源文件夹</td>
-<td>三阶段重命名（原名 → 临时名 → 新名）随机打乱文件名，同名不同格式的文件保持配对；取消或出错时自动回滚到原始文件名</td>
-</tr>
-</tbody>
-</table>
-<p>只处理当前层级的媒体（图片 / 视频）与 <code>.txt</code> 标签文件（提取操作除外）；页面提供实时进度、逐条日志与取消。原 PyQt5 脚本保留未改动。</p>
-<h4 id="批量改文件名">批量改文件名</h4>
-<p><code>tools/file_operations/batch_rename/batch_rename.py</code> · Web 工具（<code>/t/batch_rename</code>）</p>
-<p>删除文件名中的特定后缀（默认 <code>_real</code> / <code>_fake</code> / <code>_hd</code> / <code>_sd</code>，可在页面用逗号或空格自定义列表），只处理当前层级文件，目标文件名已存在时自动跳过并记入日志。</p>
-<h4 id="txt-逗号分隔转换">TXT 逗号分隔转换</h4>
-<p><code>tools/file_operations/txt_formatter/txt_formatter.py</code> · Web 工具（<code>/t/txt_formatter</code>）</p>
-<p>把目录内所有 <code>.txt</code> 的中文逗号 <code>，</code> 换成英文 <code>,</code>，并删除全部空格，用于统一标签分隔符；以 UTF-8 原地写回，只处理当前层级。</p>
-<h4 id="硬链接去重瘦身">硬链接去重瘦身</h4>
-<p><code>tools/file_operations/hardlink_dedup/hardlink_dedup.py</code></p>
-<p>同一份图片数据只保留一个真实副本，其余路径变成硬链接，<strong>不复制、不删除内容</strong>。</p>
-<pre><code class="language-bash">python hardlink_dedup.py &quot;J:\save\test&quot;                    # 预览报告
-python hardlink_dedup.py &quot;J:\save\test&quot; --apply             # 真正执行
-python hardlink_dedup.py --restore &quot;...\_hardlink_dedup\manifest-20261207-190000.json&quot;
-</code></pre>
-<ul>
-<li>默认只预览，加 <code>--apply</code> 或交互确认才动文件</li>
-<li>只合并<strong>完整 SHA-256 校验相同</strong>的文件；每个替换都是"建临时硬链接 → 原子替换"</li>
-<li>每次执行在扫描根目录写 <code>_hardlink_dedup/manifest-*.json</code>，可用 <code>--restore</code> 还原为独立文件</li>
-<li>已在同一 inode 上的路径按一份物理数据统计；参数：<code>--jobs</code>、<code>--min-size</code>（默认 1 MiB）、<code>-y</code></li>
-<li>硬链接要求源与目标在<strong>同一卷</strong>，跨盘会退回复制或跳过</li>
-</ul>
-<h4 id="原图统一库迁移">原图统一库迁移</h4>
-<p><code>tools/file_operations/control_pool/control_pool_migrate.py</code></p>
-<p>把已有输出任务里的 <code>control</code> 原图收进统一原图库，原位置替换为指向库的硬链接：同一张原图在磁盘上只存一份，多个任务共享。</p>
-<pre><code class="language-bash">python control_pool_migrate.py &quot;J:\save\test&quot;            # 预览
-python control_pool_migrate.py &quot;J:\save\test&quot; --apply    # 执行
-python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot;
-</code></pre>
-<ul>
-<li>库内路径：<code>&lt;库&gt;/&lt;哈希前2位&gt;/&lt;哈希&gt;__&lt;原文件名&gt;</code></li>
-<li>库本身就是"是否已收录"的索引；默认库位置 <code>J:\save\control_pool</code>，可用 <code>--pool</code> 或环境变量 <code>ANIME2REAL_CONTROL_POOL</code> 覆盖</li>
-<li>与硬链接去重相同的安全策略：预览优先、原子替换、只处理普通图片、每次写迁移报告</li>
-</ul>
-<h3 id="comfyui-ai-工具">ComfyUI AI 工具</h3>
-<p>所有工具通过 HTTP API 与本地 ComfyUI 服务通信（默认 <code>127.0.0.1:8188</code>），工作流 JSON 放在 <code>tools/comfyui/工作流/</code>。</p>
-<h4 id="批量动漫转写实网页控制台">批量动漫转写实（网页控制台）</h4>
-<p><code>tools/comfyui/batch_anime2real_viewer.py</code> · FastAPI + 原生 JS · 处理核心 <code>anime2real_core.py</code> · 默认 <code>http://127.0.0.1:8765</code>（接口文档 <code>/docs</code>）</p>
-<p>局域网网页版批处理台：参数设置、任务控制、对比组浏览全部在浏览器完成，平板 / 手机连同一 Wi-Fi 即可访问。</p>
-<table>
-<thead>
-<tr>
-<th>能力</th>
-<th>说明</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>批处理参数</td>
-<td>输入 / 输出目录、提示词与预设、工作流、LoRA、步数、Checkpoint、缩放、分辨率、起始索引</td>
-</tr>
-<tr>
-<td>附加文件夹队列</td>
-<td>可附加多组「输入 + 输出」；前一组跑完自动接续下一组；空闲且当前任务已完成时，加入后自动开始</td>
-</tr>
-<tr>
-<td>任务说明</td>
-<td>每组输出目录自动生成 <code>task_info.json</code>，记录启动时间、参数、总数、ComfyUI 地址，改参数实时同步</td>
-</tr>
-<tr>
-<td>运行控制</td>
-<td>开始 / 暂停 / 继续 / 停止、进度条、实时日志、断点自动保存；ComfyUI 未连接时拒绝启动</td>
-</tr>
-<tr>
-<td>进度预测</td>
-<td>按同分辨率历史均值预测当前图完成时间，对比图上沿显示剩余秒数</td>
-</tr>
-<tr>
-<td>对比浏览</td>
-<td>实时双图、上一对 / 下一对、对比组抽屉（缩略图 + 搜索）；列表始终按生成顺序（旧 → 新）</td>
-</tr>
-<tr>
-<td>浏览目标</td>
-<td>面板右上角在「预览自定义文件夹 ⇄ 回到输出」间切换，可直接拖入任意目录</td>
-</tr>
-<tr>
-<td>即时预览</td>
-<td>可选开关：新图出现即覆盖当前画面并插在当前预览图之后；关闭或切换目录恢复生成顺序</td>
-</tr>
-<tr>
-<td>自动播放</td>
-<td>填秒数（1–600，默认 5）自动按列表切下一张，<code>Esc</code> 停止；播放时暂停即时预览与删除</td>
-</tr>
-<tr>
-<td>断点续跑</td>
-<td>起始索引旁「自动定位」按已生成的最后一张之后继续，并报出缺口数量与索引</td>
-</tr>
-<tr>
-<td>重生成 / 删除</td>
-<td><code>空格</code> 重生成当前组（居中确认，插队到当前图片之后）；<code>Backspace</code> 删除当前对比组（只删该组 control / target，不动输入）</td>
-</tr>
-<tr>
-<td>全屏看图</td>
-<td>双击任意预览图进入全屏，滚轮缩放、放大后拖动平移</td>
-</tr>
-<tr>
-<td>文件夹选择</td>
-<td>路径框、浏览面板、画面都能接住拖入的文件夹；找不到时提示「资源管理器 Ctrl+C → 页面 Ctrl+V」</td>
-</tr>
-<tr>
-<td>远程省流</td>
-<td>非本机访问自动关闭历史浏览与缩略图，仅保留控制台、日志与实时预览</td>
-</tr>
-<tr>
-<td>界面与键盘</td>
-<td>暖纸色 / 炭黑双主题、<code>↑/↓</code> 切图、<code>Tab</code> 沉浸模式、<code>Ctrl+B</code> 收放控制面板、<code>Esc</code> 退出</td>
-</tr>
-</tbody>
-</table>
-<p><strong>目录约定</strong></p>
-<pre><code>&lt;输出文件夹&gt;/control/&lt;原名&gt;             原图（指向统一原图库的硬链接）
-&lt;输出文件夹&gt;/target/&lt;主文件名&gt;.&lt;扩展名&gt;  ComfyUI 生成结果（原样字节写入）
-</code></pre>
-<ul>
-<li>写入采用 <code>.part</code> 临时文件 + 原子替换；预览图加载失败自动退避重试</li>
-<li>图片 URL 带 <code>mtime</code> 与 7 天 <code>private, immutable</code> 缓存</li>
-</ul>
-<p><strong>启动参数</strong></p>
-<pre><code class="language-bash">python batch_anime2real_viewer.py --port 8765 --comfy 127.0.0.1:8188
-# --host 127.0.0.1   仅本机访问
-# --no-browser       不自动打开浏览器
-# --http-log         输出每个 HTTP 请求（默认关闭）
-</code></pre>
-<p><strong>状态文件</strong>：<code>batch_anime2real_state.json</code>（全部参数 + 断点）、<code>prompt_presets.json</code>（提示词预设）、<code>viewer_state.json</code>（上次浏览目录），均已从版本库排除。</p>
-<h4 id="批量图片放大seedvr2">批量图片放大（SeedVR2）</h4>
-<p><code>tools/comfyui/batch_image_upscale.py</code> · Tkinter GUI</p>
-<p>调用 SeedVR2 工作流（<code>工作流/seedvr2uoscale.json</code>）批量放大图片，可配置 seed、<code>max_resolution</code>、<code>min_resolution</code>、<code>longer_edge</code>、DiT / VAE 模型，支持暂停 / 继续 / 停止与起始索引续跑。</p>
-<h4 id="插帧工具">插帧工具</h4>
-<p><code>tools/comfyui/插帧.py</code></p>
-<p>选择输入 / 输出文件夹后，用 <code>工作流/视频插帧.json</code> 逐条排队处理视频，输出到 ComfyUI 默认目录或指定目录。</p>
-<h4 id="提示词提取">提示词提取</h4>
-<p><code>tools/comfyui/提示词提取.py</code> · Web 工具（<code>/t/prompt_extract</code>）</p>
-<p>从 ComfyUI 产物中反查提示词：PNG 读取 <code>Image.info["prompt"]</code>（节点 113 <code>CLIPTextEncode</code>），视频经 ffprobe 读 metadata comment 里的 workflow；工具页可填输入 / 输出文件夹并选择「全部 / 仅图片 / 仅视频」，递归扫描后将提示词写入输出目录的同名 <code>.txt</code> 并复制原文件，实时显示进度、日志与提取数量。</p>
-<hr />
-<h2 id="配置与数据">配置与数据</h2>
-<table>
-<thead>
-<tr>
-<th>文件</th>
-<th>位置</th>
-<th>作用</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>图片打标器配置</td>
-<td><code>tools/tagging/image_tagger/code/config.ini</code></td>
-<td>模型 API、提示词模板、过滤词、长度上限；命名配置存于同一文件</td>
-</tr>
-<tr>
-<td>图片打标器预设组 / 会话</td>
-<td><code>tools/tagging/image_tagger/code/presets.json</code> · <code>workspace_state.json</code></td>
-<td>预设标签组、上次打开的文件夹与最近记录（运行期自动生成）</td>
-</tr>
-<tr>
-<td>图片配对工具界面偏好</td>
-<td>浏览器 <code>localStorage</code>（<code>ip.prefs</code> · <code>ip.theme</code>）</td>
-<td>导出开关、命名 / 预览偏好与主题，只存在本机浏览器（清除站点数据即重置）</td>
-</tr>
-<tr>
-<td>视频打标器配置</td>
-<td><code>tools/tagging/video_tagger/code/config.ini</code></td>
-<td>模型、帧率、采样帧数、窗口尺寸、过滤词</td>
-</tr>
-<tr>
-<td>视频 AI 提示词</td>
-<td><code>tools/tagging/video_tagger/code/video_prompt.txt</code></td>
-<td>独立外部提示词，可在配置窗口编辑</td>
-</tr>
-<tr>
-<td>图片筛选配置</td>
-<td><code>tools/image_processing/image_filter/config.ini</code></td>
-<td>视觉模型与筛选参数</td>
-</tr>
-<tr>
-<td>漫转写实状态</td>
-<td><code>tools/comfyui/batch_anime2real_state.json</code></td>
-<td>界面参数 + 断点（原子写入）</td>
-</tr>
-<tr>
-<td>提示词预设</td>
-<td><code>tools/comfyui/prompt_presets.json</code></td>
-<td>保存的提示词方案</td>
-</tr>
-<tr>
-<td>浏览状态</td>
-<td><code>tools/comfyui/viewer_state.json</code></td>
-<td>上次浏览的对比图目录与形态</td>
-</tr>
-<tr>
-<td>启动次数</td>
-<td><code>launcher_usage.json</code></td>
-<td>启动器卡片排序依据（可删）</td>
-</tr>
-<tr>
-<td>相似度特征缓存</td>
-<td><code>tools/pairing/similarity_pairing/.cache/</code></td>
-<td>图像特征索引，加速重复比对</td>
-</tr>
-<tr>
-<td>派生缓存</td>
-<td><code>.cache/</code></td>
-<td>缩略图等运行期缓存</td>
-</tr>
-</tbody>
-</table>
-<p><strong>数据约定</strong></p>
-<ul>
-<li><strong>标签与媒体同名</strong>：<code>xxx.jpg</code> ↔ <code>xxx.txt</code>。打标器、预览器、过滤器、拆分 / 展平、去重都依赖这一约定，移动文件时必须成对处理。</li>
-<li><strong>只追加不重排</strong>：漫转写实对比组按固定哈希顺序浏览，重生成不会改变列表位置。</li>
-<li><strong>可还原</strong>：硬链接去重和原图库迁移都会留 manifest / 迁移报告，操作可回退。</li>
-<li><strong>不入库</strong>：媒体文件、运行时状态、<code>.cache/</code>、<code>.workbuddy/</code> 已在 <code>.gitignore</code> 中排除。</li>
-</ul>
-<hr />
-<h2 id="项目结构">项目结构</h2>
+<h3 id="接入-ai-视觉模型可选">接入 AI 视觉模型（可选）</h3>
+<p>在图片打标器的「模型与生成」或图片过滤工具的设置中填写任意 OpenAI 兼容接口即可：Base URL（以 <code>/v1</code> 结尾）、API Key、模型名。本地 LM Studio / Ollama / vLLM 均可；不配置也能使用全部手动功能。</p>
+<h2 id="项目结构">📁 项目结构</h2>
 <pre><code>Ai_visual_processing_tools/
-├── toolkit_launcher.py                 # 统一启动器 WebUI 入口（9 分类 / 28 工具）
-├── launcher/                           # 统一启动器（FastAPI + uvicorn + 原生 JS）
-│   ├── server.py  config.py            # FastAPI 服务与启动 / Web 工具 / 任务 / 对话框 API · 工具清单与路径
-│   ├── jobs.py  output.py              # 后台任务（进度 / 日志 / 取消）· stdout/stderr 与 logging 按线程分流捕获
-│   ├── webtools/                       # 10 个无状态工具的 Web 适配（base.py + 每工具一个适配模块，复用原脚本）
-│   └── webui/                          # 启动器 index.html / style.css / app.js / theme.js + 工具页 tool.html / tool.css / tool.js
-├── 启动工具集.bat                       # Windows 一键启动
-├── pyproject.toml / uv.lock            # uv 依赖定义
-├── requirements.txt                    # pip 依赖清单（与 pyproject 保持一致）
-├── README.html                         # README 的 HTML 导出
-└── tools/
-    ├── tagging/                        # 打标与标签
-    │   ├── image_tagger/               # 图片打标器（WebUI：Flask + 原生 JS）
-    │   │   ├── main.py  server.py       # 入口 / Flask 服务与 REST API
-    │   │   ├── core/                   # 工作区文件操作、AI 提示词、配置读写
-    │   │   ├── webui/                  # 单页前端 index.html / style.css / app.js
-    │   │   ├── code/                   # config.ini（+ 运行期 presets.json / workspace_state.json）
-    │   │   └── 启动打标器.bat
-    │   ├── video_tagger/               # 视频打标器（Tkinter）
-    │   ├── label_manager/              # 标签预览管理器（PyQt5 Mixin）
-    │   ├── word_frequency/             # 词频统计
-    │   ├── label_filter/               # 图片视频手动过滤
-    │   └── label_extractor/            # 数据集标签提取
-    ├── image_processing/
-    │   ├── image_resizer/              # 压缩到目标体积
-    │   ├── image_filter/               # AI 条件筛选
-    │   └── image_crop/                 # 批量裁剪（单文件网页版）
-    ├── video_processing/
-    │   ├── video_to_image/             # 视频转图片
-    │   ├── video_splitter/             # 按秒拆分
-    │   ├── video_extender/             # 时长扩充
-    │   └── frame_rate_changer/         # 批量改帧率
-    ├── pairing/
-    │   ├── image_pairing/              # 图片配对工具（WebUI：FastAPI + 原生 JS）
-    │   │   ├── main.py  server.py       # 入口 / FastAPI 服务与 REST API
-    │   │   ├── core/                   # session（会话状态）/ exporter（导出与自动配对）/ thumbs（缩略图缓存）/ resolver（拖入文件夹按名定位）
-    │   │   ├── webui/                  # 单页前端 index.html / style.css / app.js / favicon.svg
-    │   │   ├── config.py  utils.py      # 配置常量 · 纯 PIL 图像处理工具
-    │   │   └── 启动图片配对工具.bat
-    │   └── similarity_pairing/         # 双哈希 + NCC 自动配对
-    ├── file_operations/
-    │   ├── folder_batch/               # 拆分 / 展平 / 提取 / 打乱（已 Web 化）
-    │   ├── batch_rename/               # 删除文件名后缀
-    │   ├── txt_formatter/              # 逗号与空格清理
-    │   ├── hardlink_dedup/             # 硬链接去重 + 还原
-    │   └── control_pool/               # 原图统一库迁移
-    └── comfyui/
-        ├── anime2real_core.py          # 漫转写实处理核心
-        ├── batch_anime2real_viewer.py  # 网页控制台 + 对比查看器
-        ├── webui/                      # 前端 HTML/CSS/JS
-        ├── 工作流/                     # ComfyUI 工作流 JSON
-        ├── batch_image_upscale.py      # SeedVR2 批量放大
-        ├── 插帧.py                     # 视频插帧
-        └── 提示词提取.py                # PNG/视频元数据反查提示词
+├── toolkit_launcher.py          # 启动器入口
+├── 启动工具集.bat                # Windows 一键启动
+├── launcher/                    # 统一启动器（FastAPI + 原生 JS）
+│   ├── server.py  config.py     # 服务、API 与工具清单
+│   ├── jobs.py                  # 后台任务：进度 / 日志 / 取消
+│   ├── webtools/                # 内嵌工具页适配
+│   └── webui/                   # 启动器与工具页前端
+├── tools/
+│   ├── tagging/                 # 打标 / 标签
+│   ├── image_processing/        # 图片处理
+│   ├── video_processing/        # 视频处理
+│   ├── pairing/                 # 图片配对
+│   ├── file_operations/         # 文件处理
+│   └── comfyui/                 # ComfyUI 批处理
+├── docs/screenshots/            # README 截图
+└── pyproject.toml  uv.lock  requirements.txt
 </code></pre>
-<hr />
-<h2 id="技术栈">技术栈</h2>
-<table>
-<thead>
-<tr>
-<th>类别</th>
-<th>技术</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><strong>界面</strong></td>
-<td>PyQt5（标签预览、手动过滤、缩放）、Tkinter（视频打标、相似度配对、AI 筛选、ComfyUI 放大）、Web（图片打标器 Flask + 原生 JS、图片配对工具 + 统一启动器 + ComfyUI 控制台 FastAPI + uvicorn + 原生 JS、批量裁剪网页版）</td>
-</tr>
-<tr>
-<td><strong>AI</strong></td>
-<td>OpenAI Python SDK（兼容 LM Studio / Ollama / vLLM / DeepSeek / SiliconCloud），视觉语言模型，base64 图片输入</td>
-</tr>
-<tr>
-<td><strong>图像</strong></td>
-<td>Pillow（格式转换、缩放、裁剪、动画 WebP、dHash / pHash）、OpenCV（帧读写、BGR↔RGB、视频封面）、QImage / QPixmap 渲染</td>
-</tr>
-<tr>
-<td><strong>视频 / 音频</strong></td>
-<td>OpenCV 帧处理 + ffmpeg / ffprobe（切割、改帧率、concat、音视频转换）</td>
-</tr>
-<tr>
-<td><strong>并发</strong></td>
-<td><code>ThreadPoolExecutor</code>（批量 I/O、哈希、缩略图）、<code>threading.Thread</code>（Tk 不阻塞、启动器 Web 工具后台任务）、<code>QThread</code> + <code>pyqtSignal</code>（Qt 进度）</td>
-</tr>
-<tr>
-<td><strong>配置</strong></td>
-<td>configparser INI、JSON 预设与断点、外部 txt 提示词、浏览器 localStorage（界面偏好）</td>
-</tr>
-<tr>
-<td><strong>环境</strong></td>
-<td>uv（<code>pyproject.toml</code> + <code>uv.lock</code>），<code>pyqt5-qt5==5.15.2</code> 约束保证 Windows 有可用 wheel</td>
-</tr>
-</tbody>
-</table>
-<hr />
-<h2 id="常见问题">常见问题</h2>
-<p><strong>Q：视频类工具报 <code>ffmpeg 不是内部或外部命令</code>？</strong>
-把 ffmpeg 加入系统 <code>PATH</code>，或确认 <code>ffmpeg -version</code> 在终端可用。视频拆分、改帧率等工具依赖它；启动器里的视频 Web 工具（拆分 / 批量改帧率）在 PATH 找不到时会自动回退到 <code>imageio-ffmpeg</code> 自带的 ffmpeg 二进制。</p>
-<p><strong>Q：启动器里 <code>WEB</code> 卡片和 <code>GUI</code> / <code>CLI</code> 卡片有什么区别？</strong>
-<code>WEB</code> 卡片分两种：<strong>独立 WebUI</strong>（图片打标器、图片配对工具）点击 <strong>打开</strong> 后拉起自己的本地服务并自动打开浏览器（独立控制台窗口，默认端口 8766 / 8767），关闭启动器页面不影响它们；<strong>无状态 Web 工具</strong>（跑一次就完事的纯脚本）点击 <strong>打开</strong> 在<strong>同一标签页</strong>进入 <code>/t/&lt;id&gt;</code> 工具页，任务在启动器后台线程执行，可看进度 / 日志、可取消、可复制结果，点左上角「工具箱」返回。<code>GUI</code> / <code>CLI</code> 是有状态桌面 / 命令行工具，仍在独立窗口或控制台运行。运行中的内嵌 Web 任务在退出启动器时会被取消，离开工具页前浏览器也会提示确认。</p>
+<h2 id="技术栈">🛠 技术栈</h2>
+<ul>
+<li><strong>后端</strong>：Python 3.11 · FastAPI + uvicorn · Flask · OpenCV · Pillow · NumPy · ffmpeg · OpenAI SDK</li>
+<li><strong>前端</strong>：原生 HTML / CSS / JavaScript，无构建步骤，暖纸色 / 深色双主题</li>
+<li><strong>桌面界面</strong>：PyQt5 · Tkinter</li>
+<li><strong>依赖管理</strong>：uv（<code>pyproject.toml</code> + <code>uv.lock</code>）</li>
+</ul>
+<h2 id="常见问题">❓ 常见问题</h2>
+<p><strong>Q：工具报 <code>ffmpeg 不是内部或外部命令</code>？</strong>
+安装 ffmpeg 并加入系统 <code>PATH</code>；启动器内嵌的视频工具在找不到时会回退到 <code>imageio-ffmpeg</code> 自带的 ffmpeg。</p>
 <p><strong>Q：AI 打标 / 筛选一直失败或返回空？</strong>
-依次检查：<code>api_base_url</code> 是否带 <code>/v1</code>、服务是否已启动并加载视觉模型、<code>model_name</code> 与服务端一致、<code>api_key</code> 是否需要（本地服务常填 <code>ollama</code> / <code>EMPTY</code>）。配置页有"测试连接"可先验证。</p>
-<p><strong>Q：中文路径读图失败？</strong>
-OpenCV 的 <code>imread</code> 在 Windows 下不支持非 ASCII 路径；现有工具已用 <code>np.fromfile</code> + <code>cv2.imdecode</code> 规避，自行写脚本时注意同样处理。</p>
-<p><strong>Q：硬链接去重没有省出空间？</strong>
-硬链接只能在同一磁盘卷内生效，跨盘会退回复制或跳过；此外只合并 SHA-256 完全相同的文件，<code>--min-size</code> 默认过滤了 1 MiB 以下的小文件。</p>
-<p><strong>Q：ComfyUI 控制台提示未连接？</strong>
-先启动 ComfyUI，确认端口（默认 8188）后用 <code>--comfy host:port</code> 指定；未连接时控制台会拒绝开始批处理。</p>
-<p><strong>Q：启动器卡片顺序老在变？</strong>
-卡片按启动次数排序。删除 <code>launcher_usage.json</code> 即可恢复配置中的原始顺序。</p>
-<p><strong>Q：拖拽文件夹没反应，只能用按钮选？</strong>
-缺 <code>tkinterdnd2</code>。该库缺失时工具不会报错，而是静默关闭拖拽；<code>uv sync</code> / <code>pip install -r requirements.txt</code> 装上后重启工具即可。</p>
-<p><strong>Q：<code>uv sync</code> 之后环境里原来的 vllm / torch 不见了？</strong>
-<code>uv sync</code> 默认清理不在锁定清单里的包。已有环境（比如同时跑着本地模型服务）请用 <code>uv sync --inexact</code>，只补装、不删除。</p>
-<p><strong>Q：网页版裁剪点"打包下载"没反应？</strong>
-ZIP 功能依赖 CDN 上的 JSZip，首次离线打开会加载失败。联网打开一次，或改用逐张下载。</p>
+检查 Base URL 是否带 <code>/v1</code>、服务是否已启动并加载视觉模型、模型名是否一致；本地服务的 API Key 可填 <code>ollama</code> 或 <code>EMPTY</code>。</p>
+<p><strong>Q：哪些工具会直接改原文件？</strong>
+「视频时长扩充」和「批量修改帧率」成功后是原地替换原文件的；其余工具大多把结果写入新目录，破坏性操作均有确认或可还原。</p>
+<p><strong>Q：启动器里的卡片顺序变了？</strong>
+卡片按使用次数排序，记录在 <code>launcher_usage.json</code> 中，删除该文件即可恢复默认顺序。</p>
+<p><strong>Q：端口被占用怎么办？</strong>
+启动器会自动尝试后续端口，也可以用 <code>--port 指定端口</code>。</p>
 <hr />
-<h2 id="旧路径对照">旧路径对照</h2>
-<p>目录已从 <code>其他/</code> 平铺结构重构为 <code>tools/</code> 按用途分类，旧书签 / 脚本里的路径请按下表替换：</p>
-<table>
-<thead>
-<tr>
-<th>旧路径</th>
-<th>新路径</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td><code>pictures_mark_tool/</code></td>
-<td><code>tools/tagging/image_tagger/</code></td>
-</tr>
-<tr>
-<td><code>video_mark_tool/视频打标器/</code></td>
-<td><code>tools/tagging/video_tagger/</code></td>
-</tr>
-<tr>
-<td><code>其他/图像视频标签预览/</code></td>
-<td><code>tools/tagging/label_manager/</code></td>
-</tr>
-<tr>
-<td><code>其他/文件处理/图片视频标签过滤ui.py</code></td>
-<td><code>tools/tagging/label_filter/label_filter_ui.py</code></td>
-</tr>
-<tr>
-<td><code>其他/文件处理/数据集标签提取.py</code></td>
-<td><code>tools/tagging/label_extractor/label_extractor.py</code></td>
-</tr>
-<tr>
-<td><code>pictures_mark_tool/tool/词频统计/</code></td>
-<td><code>tools/tagging/word_frequency/</code></td>
-</tr>
-<tr>
-<td><code>其他/图片缩放/image_cropper.py</code></td>
-<td><code>tools/image_processing/image_crop/batch_image_crop_offline.html</code>（改为网页版）</td>
-</tr>
-<tr>
-<td><code>其他/图片缩放/image_resizer.py</code></td>
-<td><code>tools/image_processing/image_resizer/</code></td>
-</tr>
-<tr>
-<td><code>其他/文件处理/配对工具/</code></td>
-<td><code>tools/pairing/image_pairing/</code></td>
-</tr>
-<tr>
-<td><code>其他/文件处理/文件夹通用处理_GUI.py</code></td>
-<td><code>tools/file_operations/folder_batch/folder_batch.py</code></td>
-</tr>
-<tr>
-<td><code>其他/文件处理/批量改文件名.py</code></td>
-<td><code>tools/file_operations/batch_rename/batch_rename.py</code></td>
-</tr>
-<tr>
-<td><code>其他/文件处理/txt改逗号.py</code></td>
-<td><code>tools/file_operations/txt_formatter/txt_formatter.py</code></td>
-</tr>
-<tr>
-<td><code>其他/格式转换/</code>（视频转图片）</td>
-<td><code>tools/video_processing/video_to_image/</code></td>
-</tr>
-<tr>
-<td><code>其他/comfyui/</code></td>
-<td><code>tools/comfyui/</code></td>
-</tr>
-<tr>
-<td><code>其他/tts/</code>、<code>其他/视频扩充/</code></td>
-<td>已移除 / 并入 <code>tools/video_processing/video_extender/</code></td>
-</tr>
-</tbody>
-</table>
-<blockquote>
-<p>已移除的工具：全能媒体转换器、改音频文件后缀（<code>/t/audio_ext</code>）、PDF 转图片工具、多段音频拼接。</p>
-</blockquote>
-<hr />
-<p align="center"><sub>最后更新：2026/12/25</sub></p>
+<p align="center"><sub>如果这个项目对你有帮助，欢迎点个 ⭐ Star</sub></p>
 </main>
 </body>
 </html>
