@@ -520,7 +520,7 @@ model_name = qwen/qwen3.5-27b
 <p>浏览器里的双面板配对工作台（暖纸色 / 深色两套主题）：左侧对照图、右侧目标图，逐张核对、标记并导出。原 Tkinter 版已移除，界面与打标器、漫转写实控制台保持同一套设计语言。</p>
 <ul>
 <li><strong>打开</strong>：左右面板头部的文件夹按钮（弹 Windows 原生对话框），也可点铅笔手动粘贴路径；smart 识别同一文件夹里的 <code>N_start.* / N_end.*</code> 命名或 <code>control/ + target/</code> 子目录时自动双填两侧，否则只加载到当前一侧；顶栏左侧的文件夹按钮（或铅笔）设置导出文件夹</li>
-<li><strong>拖放打开</strong>：整个窗口都接受拖放——拖入文件夹地址栏链接或路径文字（<code>D:\dataset\se</code>、<code>file:///…</code>，可带引号）会直接打开，悬停时显示全屏拖放提示并高亮目标面板（拖到左侧预览 → 左栏、右侧预览 → 右栏、其他位置 → 自动识别）；受浏览器安全限制，直接从资源管理器拖入的文件夹只能拿到文件夹名、拿不到完整路径，此时会弹出「补全文件夹路径」对话框，点左下角「浏览…」重新选中该文件夹（或粘贴完整路径）即可完成加载</li>
+<li><strong>拖放打开</strong>：整个窗口都接受拖放，悬停时显示全屏拖放提示并高亮目标面板（拖到左侧预览 → 左栏、右侧预览 → 右栏、其他位置 → 自动识别）。拖入路径文字或 <code>file:///…</code> 链接（可带引号）直接打开；直接从资源管理器拖入文件夹 / 文件时，浏览器出于安全限制只给名字，本地服务会按名称<strong>自动定位并直接打开</strong>——先在已打开面板、导出目录的父 / 祖父 / 同级目录里找同名文件夹，没命中再有界扫描本机固定盘（限制深度、约 3.5 秒预算，跳过系统目录、<code>AppData</code>、<code>node_modules</code>、<code>.git</code> 等；环境变量 <code>IMAGE_PAIRING_EXTRA_ROOTS</code> 可用 <code>;</code> 追加优先扫描的根目录），找到后提示「已自动定位文件夹「xxx」：&lt;完整路径&gt;」；只有确实找不到时才会自动弹出 Windows 文件夹选择窗口（已定位到最接近的目录，直接选中即可，不用输入路径），取消则放弃打开</li>
 <li><strong>浏览</strong>：右侧竖排按钮「上一张 / 下一张」同步切换两侧（各侧各有一组 刷新 / 上一张 / 下一张），都到头时提示无变化；「乱序读取」默认沿用漫转写实最近一次的乱序设置，开启后右栏按左栏顺序对齐；预览支持滚轮围绕光标缩放 10%–500%、拖拽平移、双击复位，相邻图片预取；缩略图由后端 LRU 缓存（256 MB）</li>
 <li><strong>列表与对齐</strong>：点击任一行，另一侧按 同名 → 同主文件名 → <code>N_start↔N_end</code> 自动对齐；状态栏显示当前序号 / 分辨率 / 大小</li>
 <li><strong>标记</strong>：<code>←</code> 标记 / <code>→</code> 取消（橙色高亮，已导出的配对显示绿色，图例见列表顶部）</li>
@@ -842,7 +842,7 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
     ├── pairing/
     │   ├── image_pairing/              # 图片配对工具（WebUI：FastAPI + 原生 JS）
     │   │   ├── main.py  server.py       # 入口 / FastAPI 服务与 REST API
-    │   │   ├── core/                   # session（会话状态）/ exporter（导出与自动配对）/ thumbs（缩略图缓存）
+    │   │   ├── core/                   # session（会话状态）/ exporter（导出与自动配对）/ thumbs（缩略图缓存）/ resolver（拖入文件夹按名定位）
     │   │   ├── webui/                  # 单页前端 index.html / style.css / app.js / favicon.svg
     │   │   ├── config.py  utils.py      # 配置常量 · 纯 PIL 图像处理工具
     │   │   └── 启动图片配对工具.bat

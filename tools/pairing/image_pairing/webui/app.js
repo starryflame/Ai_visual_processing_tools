@@ -1630,27 +1630,43 @@
       try { names = Array.from(dt.files || []).map((f) => f.name); } catch (_) { names = []; }
     }
     if (names.length) {
-      const dirs = entries.filter((x) => x.isDir).map((x) => x.name);
-      const kindText = dirs.length ? '文件夹' : '文件';
-      const label = kindText + '「' + names[0] + '」' + (names.length > 1 ? ' 等 ' + names.length + ' 个' : '');
-      toast('warn', '浏览器拿不到拖入' + kindText + '的完整路径，请在弹窗里补全或用「浏览…」选择');
-      const hint = '浏览器出于安全限制不会把拖入内容的完整路径交给网页，这里只拿到了' + label + '。\n请点左下角「浏览…」直接选择该文件夹；或在输入框粘贴完整路径后回车。';
-      promptPath({
-        title: '补全' + (side === 'left' || side === 'right' ? dropSideLabel(side) + '面板' : '') + '文件夹路径',
-        hint: hint,
-        value: '',
-        placeholder: '例如 D:\\dataset\\' + (names[0] || 'se'),
-        browse: side,
-      }).then((val) => {
-        if (val === null) return;
-        const trimmed = val.trim();
-        if (!trimmed) return;
-        setStatus('正在打开：' + trimmed);
-        openFolder(side, trimmed, true);
-      });
+      const kind = entries.length ? (entries[0].isDir ? 'dir' : 'file') : 'file';
+      if (names.length > 1) toast('info', '一次拖入了 ' + names.length + ' 项，只打开第一个「' + names[0] + '」');
+      resolveAndOpenByName(side, names[0], kind);
       return;
     }
     if (raw.trim()) toast('warn', '没有识别到有效的文件夹路径：请把文件夹的路径文字（如 D:\\dataset\\se）拖进来，或点面板上的文件夹按钮选择');
+  }
+
+  // 资源管理器拖入的文件 / 文件夹：浏览器只给名字（拿不到磁盘路径），交给本地服务按名称自动定位——
+  // 在已用目录附近或有界磁盘扫描里找到就直接打开；找不到就直接弹 Windows 原生目录选择框（点一下即可，不用输入）
+  async function resolveAndOpenByName(side, name, kind) {
+    const kindText = kind === 'dir' ? '文件夹' : '文件';
+    setStatus('正在定位拖入的' + kindText + '「' + name + '」…');
+    let res;
+    try {
+      res = await api('/api/folder/resolve', { name: name, kind: kind });
+    } catch (err) {
+      toast('error', err.message);
+      setStatus('定位失败', 'err');
+      return;
+    }
+    if (res.resolved) {
+      toast('success', '已自动定位' + kindText + '「' + name + '」：' + res.resolved);
+      setStatus('正在打开：' + res.resolved);
+      openFolder(side, res.resolved, true);
+      return;
+    }
+    toast('warn', '未能自动找到' + kindText + '「' + name + '」，已打开系统选择窗口：直接选中它即可（无需输入路径）', 5200);
+    try {
+      const pick = await api('/api/dialog/pick', {
+        mode: 'dir',
+        title: kind === 'dir' ? '选择拖入的文件夹「' + name + '」' : '选择「' + name + '」所在的文件夹',
+        initialDir: res.hintDir || '',
+      });
+      if (pick.cancelled || !pick.path) { setStatus('已取消打开拖入的' + kindText); return; }
+      openFolder(side, pick.path, true);
+    } catch (err) { toast('error', err.message); }
   }
 
   function bindDropZone() {

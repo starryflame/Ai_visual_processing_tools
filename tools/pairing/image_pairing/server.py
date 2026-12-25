@@ -28,7 +28,7 @@ from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from config import APP_ID, APP_NAME, APP_VERSION, WEBUI_DIR
-from core import exporter, thumbs
+from core import exporter, resolver, thumbs
 from core.session import Session, ToolError
 
 session = Session()
@@ -92,6 +92,19 @@ async def api_folder_open(request: Request):
         bool(data.get("smart", True)),
     )
     return ok(message=message, state=session.snapshot())
+
+
+@app.post("/api/folder/resolve")
+async def api_folder_resolve(request: Request):
+    """按名称定位浏览器拖入的文件夹（浏览器拿不到绝对路径，只能拿到名称）。"""
+    data = await body(request)
+    result = await run_in_threadpool(
+        resolver.resolve_by_name,
+        session,
+        str(data.get("name", "") or ""),
+        str(data.get("kind", "dir") or "dir"),
+    )
+    return ok(resolved=result.get("resolved"), via=result.get("via"), hintDir=result.get("hintDir", ""))
 
 
 @app.post("/api/folder/refresh")
@@ -241,6 +254,7 @@ from tkinter import filedialog
 
 mode = sys.argv[1] if len(sys.argv) > 1 else "dir"
 title = sys.argv[2] if len(sys.argv) > 2 else ""
+initialdir = sys.argv[3] if len(sys.argv) > 3 else ""
 
 root = tk.Tk()
 root.withdraw()
@@ -250,10 +264,13 @@ try:
 except Exception:
     pass
 
+kwargs = {"parent": root, "title": title or ("选择文件" if mode == "file" else "选择文件夹")}
+if initialdir:
+    kwargs["initialdir"] = initialdir
 if mode == "file":
-    path = filedialog.askopenfilename(parent=root, title=title or "选择文件")
+    path = filedialog.askopenfilename(**kwargs)
 else:
-    path = filedialog.askdirectory(parent=root, title=title or "选择文件夹", mustexist=True)
+    path = filedialog.askdirectory(mustexist=True, **kwargs)
 
 try:
     root.destroy()
@@ -264,9 +281,9 @@ sys.stdout.write(path or "")
 """
 
 
-def _run_dialog(mode: str, title: str) -> subprocess.CompletedProcess:
+def _run_dialog(mode: str, title: str, initialdir: str = "") -> subprocess.CompletedProcess:
     return subprocess.run(
-        [sys.executable, "-c", _DIALOG_CODE, mode, title],
+        [sys.executable, "-c", _DIALOG_CODE, mode, title, initialdir],
         capture_output=True,
         timeout=300,
         creationflags=CREATE_NO_WINDOW,
@@ -280,8 +297,11 @@ async def api_dialog_pick(request: Request):
     if mode not in ("dir", "file"):
         return fail("mode 只能是 dir 或 file")
     title = str(data.get("title", "") or "")
+    initialdir = str(data.get("initialDir", "") or "").strip()
+    if initialdir and not os.path.isdir(initialdir):
+        initialdir = ""
     try:
-        result = await run_in_threadpool(_run_dialog, mode, title)
+        result = await run_in_threadpool(_run_dialog, mode, title, initialdir)
     except subprocess.TimeoutExpired:
         return fail("对话框等待超时，请重试", 408)
     except Exception as exc:
