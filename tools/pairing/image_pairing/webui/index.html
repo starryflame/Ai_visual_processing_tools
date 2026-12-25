@@ -99,6 +99,9 @@
       <button class="btn secondary" id="btn-compare" type="button" title="左右图叠加对比（中线跟随鼠标）">
         <svg class="ic"><use href="#i-compare"/></svg><span>对比模式</span>
       </button>
+      <button class="btn ghost" id="btn-single" type="button" title="单图模式：仅居中展示左侧列表的图片，屏蔽配对操作">
+        <svg class="ic"><use href="#i-image"/></svg><span>单图模式</span>
+      </button>
       <button class="btn ghost" id="btn-cover" type="button" title="用当前左图覆盖当前右图（不可撤销）">
         <svg class="ic"><use href="#i-cover"/></svg><span>左图覆盖右图</span>
       </button>
@@ -291,6 +294,12 @@
       <span><kbd>←</kbd> 标记</span>
       <span><kbd>→</kbd> 取消</span>
       <span><kbd>⌫</kbd> 删除</span>
+    </div>
+    <div class="status-keys status-keys-single" id="status-keys-single">
+      <span><kbd>↑</kbd><kbd>↓</kbd> 上一张 / 下一张</span>
+      <span><kbd>⌫</kbd> 删除</span>
+      <span><kbd>Tab</kbd> 全屏</span>
+      <span><kbd>Esc</kbd> 退出单图</span>
     </div>
   </footer>
 
@@ -522,13 +531,13 @@
       <table class="kv-table">
         <tbody>
           <tr><td><kbd>Tab</kbd></td><td>切换全屏（只保留左右预览；对比模式下禁用）</td></tr>
-          <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>同步上一张 / 下一张（焦点在图片列表时，改为在列表中移动并自动对齐另一侧）</td></tr>
-          <tr><td><kbd>←</kbd></td><td>标记当前配对（橙色，供「仅导出已手动标记的配对」使用）</td></tr>
-          <tr><td><kbd>→</kbd></td><td>取消标记当前配对</td></tr>
+          <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>同步上一张 / 下一张：优先右侧匹配左侧，跳到配对的图片；两边都匹配不到时不切图并提示（单图模式下为左侧上一张 / 下一张）</td></tr>
+          <tr><td><kbd>←</kbd></td><td>标记当前配对（橙色，供「仅导出已手动标记的配对」使用；单图模式下禁用）</td></tr>
+          <tr><td><kbd>→</kbd></td><td>取消标记当前配对（单图模式下禁用）</td></tr>
           <tr><td><kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd></td><td>对比模式下微调中线位置（±3%）</td></tr>
-          <tr><td><kbd>Backspace</kbd></td><td>同步删除当前左右图片（弹出确认框，再按一次 Backspace 等同「是」）</td></tr>
+          <tr><td><kbd>Backspace</kbd></td><td>同步删除当前左右图片（弹出确认框，再按一次 Backspace 等同「是」；单图模式下只删除左侧当前图片）</td></tr>
           <tr><td>滚轮 / 拖拽</td><td>预览区缩放（10%–500%）/ 拖动图片；双击复位</td></tr>
-          <tr><td><kbd>Esc</kbd></td><td>关闭当前对话框 / 退出全屏</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>关闭当前对话框 / 退出全屏 / 退出单图模式</td></tr>
         </tbody>
       </table>
     </div>

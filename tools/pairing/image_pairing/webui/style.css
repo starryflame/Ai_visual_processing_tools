@@ -343,7 +343,21 @@ kbd {
 .previews {
   flex: 1; min-height: 0;
   display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 10px;
+  gap: 0;
+}
+/* 配对预览：左右面板拼成一体，左图紧贴中线靠右、右图紧贴中线靠左，中间不留言黑条 */
+.previews:not(.is-single) > .panel:first-child {
+  border-right: none; border-radius: 14px 0 0 14px;
+}
+.previews:not(.is-single) > .panel:last-child {
+  border-left: none; border-radius: 0 14px 14px 0;
+}
+.previews:not(.is-single) .stage-img { border-radius: 0; box-shadow: none; }
+.previews:not(.is-single) #panel-left .stage-inner {
+  justify-content: flex-end; padding: 8px 0 8px 8px;
+}
+.previews:not(.is-single) #panel-right .stage-inner {
+  justify-content: flex-start; padding: 8px 8px 8px 0;
 }
 .panel {
   display: flex; flex-direction: column; min-width: 0; min-height: 0;
@@ -512,6 +526,31 @@ kbd {
 }
 .fullscreen-hint kbd { background: rgba(255, 255, 255, 0.14); border-color: rgba(255, 255, 255, 0.25); color: #F2EDE4; }
 
+/* ---------------- Single mode ---------------- */
+/* 单图模式：居中只保留一个面板，只展示左侧列表的图片；配对相关入口全部隐藏 */
+body.is-single .lists,
+body.is-single .action-right,
+body.is-single #btn-compare,
+body.is-single #btn-cover,
+body.is-single .folder-pill-wrap,
+body.is-single #panel-right { display: none !important; }
+body.is-single .workspace { grid-template-columns: 66px minmax(0, 1fr) 66px; }
+body.is-single .stage-col { grid-column: 2; }
+body.is-single .rail { grid-column: 3; }
+body.is-single .previews { grid-template-columns: minmax(0, 1fr); }
+body.is-single .previews #panel-left {
+  width: min(100%, 1180px); justify-self: center;
+  border-radius: 14px; border-right: 1px solid var(--line);
+}
+body.is-single #panel-left .stage-inner { justify-content: center; padding: 8px; }
+body.is-single #panel-left .stage-img {
+  border-radius: 4px; box-shadow: 0 14px 44px -20px rgba(0, 0, 0, 0.8);
+}
+body.is-single .actionbar { justify-content: flex-start; }
+body.is-single .status-keys { display: none; }
+body.is-single .status-keys-single { display: flex; }
+.status-keys-single { display: none; }
+
 /* ---------------- Fullscreen (Tab) ---------------- */
 body.is-fullscreen .topbar,
 body.is-fullscreen .actionbar,
@@ -522,7 +561,11 @@ body.is-fullscreen .statusbar,
 body.is-fullscreen .panel-head,
 body.is-fullscreen .stage-foot { display: none !important; }
 body.is-fullscreen .workspace { grid-template-columns: minmax(0, 1fr); padding: 8px; gap: 0; }
-body.is-fullscreen .previews { gap: 8px; }
+body.is-fullscreen .previews { gap: 0; }
+body.is-fullscreen.is-single .previews #panel-left {
+  width: 100%; border-radius: 12px; border-color: var(--stage);
+}
+body.is-fullscreen .stage-col { grid-column: auto; }
 body.is-fullscreen .panel { background: var(--stage); border-color: var(--stage); border-radius: 12px; box-shadow: none; }
 body.is-fullscreen .stage-img { box-shadow: none; }
 
@@ -778,7 +821,11 @@ textarea {
 }
 
 @media (max-width: 860px) {
-  .previews { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+  .previews { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
+  .previews:not(.is-single) > .panel:first-child,
+  .previews:not(.is-single) > .panel:last-child { border: 1px solid var(--line); border-radius: 14px; }
+  .previews #panel-left .stage-inner,
+  .previews #panel-right .stage-inner { justify-content: center; padding: 8px; }
   .workspace { grid-template-columns: minmax(0, 1fr); }
   .rail { display: none; }
   .folder-pill-wrap { flex-basis: 220px; }

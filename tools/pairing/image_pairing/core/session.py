@@ -307,6 +307,27 @@ class Session:
     # ------------------------------------------------------------------ #
     # 选择 / 切换
     # ------------------------------------------------------------------ #
+    @staticmethod
+    def _match_index(name: str, files: list[str]):
+        """在另一侧列表中查找 name 的配对项：同名 → 同主文件名 → N_start ↔ N_end。"""
+        if not name or not files:
+            return None
+        if name in files:
+            return files.index(name)
+        stem = Path(name).stem
+        for i, other_name in enumerate(files):
+            if Path(other_name).stem == stem:
+                return i
+        m = _SIDE_STEM_RE.match(stem)
+        if m:
+            num, current_side = m.group(1), m.group(2).lower()
+            target_side = 'end' if current_side == 'start' else 'start'
+            for i, other_name in enumerate(files):
+                om = _SIDE_STEM_RE.match(Path(other_name).stem)
+                if om and om.group(1) == num and om.group(2).lower() == target_side:
+                    return i
+        return None
+
     def select(self, side: str, index: int) -> None:
         """点击列表选择图片；另一侧按 同名 → 同主文件名 → N_start↔N_end 对齐。"""
         with self.lock:
@@ -322,25 +343,7 @@ class Session:
             other = self.right if panel is self.left else self.left
             if not other.files:
                 return
-            other_index = None
-            if name in other.files:
-                other_index = other.files.index(name)
-            else:
-                stem = Path(name).stem
-                for i, other_name in enumerate(other.files):
-                    if Path(other_name).stem == stem:
-                        other_index = i
-                        break
-                if other_index is None:
-                    m = _SIDE_STEM_RE.match(stem)
-                    if m:
-                        num, current_side = m.group(1), m.group(2).lower()
-                        target_side = 'end' if current_side == 'start' else 'start'
-                        for i, other_name in enumerate(other.files):
-                            om = _SIDE_STEM_RE.match(Path(other_name).stem)
-                            if om and om.group(1) == num and om.group(2).lower() == target_side:
-                                other_index = i
-                                break
+            other_index = self._match_index(name, other.files)
             if other_index is not None:
                 other.index = other_index
 
@@ -365,31 +368,44 @@ class Session:
         return f"{prefix} | {left_info} | {right_info}"
 
     def sync_step(self, direction: str):
-        """两侧同步切换；返回 (状态文案, 是否无变化)。"""
+        """同步上一张 / 下一张：立刻跳到匹配的配对展示；返回 (状态文案, 是否无变化)。
+
+        优先右侧配合左侧：左侧先走到相邻图片，右侧直接跳到它的配对项；
+        左侧走不了或对面没有它的配对时，再让右侧走到相邻图片、左侧跳到它的配对项；
+        两边都匹配不到时保持当前图片不动。
+        """
         with self.lock:
             direction = str(direction or "").strip().lower()
             if direction not in ("prev", "next"):
                 raise ToolError("方向只能是 prev 或 next")
             left, right = self.left, self.right
-            if direction == "next":
-                left_can = left.index < len(left.files) - 1
-                right_can = right.index < len(right.files) - 1
-                if not left_can and not right_can:
-                    return "两侧都已到最后一张图片", True
-                if left_can:
-                    left.index += 1
-                if right_can:
-                    right.index += 1
-            else:
-                left_can = left.index > 0
-                right_can = right.index > 0
-                if not left_can and not right_can:
-                    return "两侧都已到第一张图片", True
-                if left_can:
-                    left.index -= 1
-                if right_can:
-                    right.index -= 1
-            return self._sync_status("✓ 同步切换完成"), False
+            delta = 1 if direction == "next" else -1
+
+            # 1) 优先右侧配合左侧：左图前进一张，右图跳到它的配对项
+            lc = left.index + delta
+            left_has_next = 0 <= lc < len(left.files)
+            if left_has_next and right.files:
+                ri = self._match_index(left.files[lc], right.files)
+                if ri is not None:
+                    left.index = lc
+                    right.index = ri
+                    return self._sync_status("✓ 同步切换完成"), False
+
+            # 2) 左侧走不了 / 无配对：右侧前进一张，左侧跳到它的配对项
+            rc = right.index + delta
+            right_has_next = 0 <= rc < len(right.files)
+            if right_has_next and left.files:
+                li = self._match_index(right.files[rc], left.files)
+                # 只接受当前前进方向上的匹配，避免两侧顺序不一致时来回跳
+                if li is not None and ((delta > 0 and li > left.index) or (delta < 0 and li < left.index)):
+                    right.index = rc
+                    left.index = li
+                    return self._sync_status("✓ 同步切换完成"), False
+
+            # 3) 都匹配不到：不切图
+            if not left_has_next and not right_has_next:
+                return ("两侧都已到最后一张图片" if delta > 0 else "两侧都已到第一张图片"), True
+            return "左右都匹配不到", True
 
     # ------------------------------------------------------------------ #
     # 手动标记（← 标记 / → 取消）

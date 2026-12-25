@@ -52,6 +52,7 @@
   const UI = {
     theme: LS.get('theme', 'light') === 'dark' ? 'dark' : 'light',
     fullscreen: false,
+    single: { on: false },
     compare: { on: false, frac: 0.5, px: 0, dispW: 0, dispH: 0, key: '' },
     panels: {
       left: { zoom: 1, tx: 0, ty: 0, imgKey: '', nameKey: '', failedUrl: '', box: { w: 0, h: 0 }, drag: null },
@@ -277,13 +278,34 @@
 
   function renderAll() {
     if (!S) return;
+    applyLayoutMode();
     renderTopbar();
     renderToggles();
     renderLists();
     renderPanel('left');
-    renderPanel('right');
+    if (!UI.single.on) renderPanel('right');
     renderCompare();
     renderExportButtons();
+  }
+
+  // 单图模式：居中只显示一个面板（左侧列表的图片），屏蔽所有配对相关入口
+  function applyLayoutMode() {
+    const single = UI.single.on;
+    document.body.classList.toggle('is-single', single);
+    $('#previews').classList.toggle('is-single', single);
+    const btn = $('#btn-single');
+    if (btn) {
+      btn.classList.toggle('is-active', single);
+      btn.title = single ? '退出单图模式（回到左右双图预览）' : '单图模式：仅居中展示左侧列表的图片，屏蔽配对操作';
+      const label = btn.querySelector('span');
+      if (label) label.textContent = single ? '退出单图' : '单图模式';
+    }
+    const pill = $('#panel-left .side-pill');
+    if (pill) pill.textContent = single ? '单图 · 左侧列表' : '左侧 · control';
+    const railPrev = $('#btn-sync-prev'), railNext = $('#btn-sync-next'), railDel = $('#btn-sync-delete');
+    if (railPrev) railPrev.title = single ? '上一张 (↑)' : '同步上一张 (↑)';
+    if (railNext) railNext.title = single ? '下一张 (↓)' : '同步下一张 (↓)';
+    if (railDel) railDel.title = single ? '删除当前图片 (Backspace)' : '同步删除当前左右图片 (Backspace)';
   }
 
   function renderTopbar() {
@@ -452,7 +474,8 @@
 
     const statusEl = $('#' + side + '-status');
     if (cur) {
-      statusEl.textContent = `当前：${p.index + 1}/${p.total}  |  ${cur.width}×${cur.height}  |  ${fmtBytes(cur.bytes)}`;
+      const head = UI.single.on && side === 'left' ? cur.name + '  |  ' : '当前：';
+      statusEl.textContent = `${head}${p.index + 1}/${p.total}  |  ${cur.width}×${cur.height}  |  ${fmtBytes(cur.bytes)}`;
       statusEl.classList.remove('is-empty');
     } else {
       statusEl.textContent = p.folder ? (p.total ? '无图片' : '该文件夹没有图片') : '未选择文件夹';
@@ -581,7 +604,33 @@
   let csDragging = false;
   let csLastPairKey = '';
 
+  function setSingle(on) {
+    if (on && UI.compare.on) {
+      // 对比模式与单图模式互斥：进入单图前先静默退出对比
+      UI.compare.on = false;
+      csDragging = false;
+      $('#btn-compare').classList.remove('is-active');
+      $('#compare-box').hidden = true;
+    }
+    UI.single.on = !!on;
+    if (UI.single.on) {
+      setStatus('单图模式 (↑↓ 切换 · Backspace 删除 · Esc 退出)');
+    } else {
+      setStatus('已退出单图模式');
+    }
+    renderAll();
+    requestAnimationFrame(() => {
+      renderPanel('left');
+      if (!UI.single.on) renderPanel('right');
+    });
+  }
+
   function setCompare(on) {
+    if (on && UI.single.on) {
+      // 对比模式与单图模式互斥：进入对比前先退出单图
+      UI.single.on = false;
+      applyLayoutMode();
+    }
     if (on && UI.fullscreen) setFullscreen(false);
     UI.compare.on = !!on;
     $('#btn-compare').classList.toggle('is-active', UI.compare.on);
@@ -687,7 +736,7 @@
     setStatus(UI.fullscreen ? '全屏模式 (按Tab退出)' : '退出全屏模式');
     requestAnimationFrame(() => {
       renderPanel('left');
-      renderPanel('right');
+      if (!UI.single.on) renderPanel('right');
     });
   }
 
@@ -778,15 +827,17 @@
   }
 
   async function syncStep(direction) {
+    if (UI.single.on) { navigateSingle('left', direction); return; }
     try {
       const data = await api('/api/sync/step', { direction: direction });
       applyState(data.state);
       setStatus(data.message);
-      if (data.noop) toast('info', data.message);
+      if (data.noop) toast('info', data.message, data.message === '左右都匹配不到' ? 2400 : 3200);
     } catch (err) { toast('error', err.message); }
   }
 
   async function markPair(action) {
+    if (UI.single.on) return;
     try {
       const data = await api('/api/mark', { action: action });
       applyState(data.state, { message: data.message });
@@ -813,6 +864,7 @@
 
   async function deleteBoth() {
     if (!S || UI.exporting) return;
+    if (UI.single.on) { deleteSingle('left'); return; }
     const lp = S.left.current, rp = S.right.current;
     if (!lp && !rp) { setStatus('两侧都没有可删除的图片'); toast('info', '两侧都没有可删除的图片'); return; }
     const lname = lp ? lp.name : '无';
@@ -834,7 +886,7 @@
   }
 
   async function copyLeftToRight() {
-    if (!S || UI.exporting) return;
+    if (!S || UI.exporting || UI.single.on) return;
     if (!S.left.current) { toast('warn', '左侧面板没有选中的图片'); return; }
     if (!S.right.current) { toast('warn', '右侧面板没有选中的图片，无法覆盖'); return; }
     const ln = S.left.current.name, rn = S.right.current.name;
@@ -874,7 +926,7 @@
   }
 
   async function onExportClick() {
-    if (UI.exporting || !S) return;
+    if (UI.exporting || !S || UI.single.on) return;
     if (!S.exportFolder) { toast('error', '请选择导出文件夹'); return; }
     if (!S.left.current) { toast('error', '左侧面板没有选中的图片'); return; }
     if (!S.right.current) { toast('error', '右侧面板没有选中的图片'); return; }
@@ -914,7 +966,7 @@
   // 导出：一键自动配对（plan → 配置对话框 → 后台任务轮询）
   // ------------------------------------------------------------------ //
   async function onAutoPairClick() {
-    if (UI.exporting) return;
+    if (UI.exporting || UI.single.on) return;
     try {
       const data = await api('/api/auto-pair/plan', {});
       openExportDialog('auto', data.plan);
@@ -1448,6 +1500,7 @@
   function bindActionbar() {
     $('#btn-compare').addEventListener('click', () => setCompare(!UI.compare.on));
     $('#btn-compare-exit').addEventListener('click', () => setCompare(false));
+    $('#btn-single').addEventListener('click', () => setSingle(!UI.single.on));
     $('#btn-cover').addEventListener('click', copyLeftToRight);
     $('#btn-auto-pair').addEventListener('click', onAutoPairClick);
     $('#btn-export').addEventListener('click', onExportClick);
@@ -1457,9 +1510,9 @@
     $('#opt-preview').addEventListener('change', (e) => { prefs.preview = e.target.checked; savePrefs(); renderToggles(); });
     $('#opt-shuffle-read').addEventListener('change', (e) => toggleShuffle(e.target.checked));
 
-    $('#btn-sync-prev').addEventListener('click', () => syncStep('prev'));
-    $('#btn-sync-next').addEventListener('click', () => syncStep('next'));
-    $('#btn-sync-delete').addEventListener('click', deleteBoth);
+    $('#btn-sync-prev').addEventListener('click', () => { if (UI.single.on) navigateSingle('left', 'prev'); else syncStep('prev'); });
+    $('#btn-sync-next').addEventListener('click', () => { if (UI.single.on) navigateSingle('left', 'next'); else syncStep('next'); });
+    $('#btn-sync-delete').addEventListener('click', () => { if (UI.single.on) deleteSingle('left'); else deleteBoth(); });
   }
 
   function bindPanels() {
@@ -1529,6 +1582,7 @@
     return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable === true;
   }
   function dropTargetSide(e) {
+    if (UI.single.on) return 'left'; // 单图模式只加载左侧列表
     const el = e.target && e.target.closest ? e.target : null;
     if (el && el.closest('#panel-left')) return 'left';
     if (el && el.closest('#panel-right')) return 'right';
@@ -1542,10 +1596,14 @@
     if (!ov.hidden && DROP.side === side) return;
     DROP.side = side;
     const named = side === 'left' || side === 'right';
-    $('#drop-title').textContent = named ? '松开以加载到' + dropSideLabel(side) : '松开以打开文件夹';
-    $('#drop-sub').textContent = named
-      ? '自动识别 start/end 文件夹与 control / target 结构 · 拖到另一侧预览区可指定加载到另一栏'
-      : '拖到左侧预览 → 左栏 · 右侧预览 → 右栏 · 其他位置 → 自动识别 start/end 与 control / target';
+    const single = UI.single.on;
+    $('#drop-title').textContent = single ? '松开以在单图模式打开到左侧列表'
+      : named ? '松开以加载到' + dropSideLabel(side) : '松开以打开文件夹';
+    $('#drop-sub').textContent = single
+      ? '单图模式只展示左侧列表的图片 · 配对相关操作已屏蔽'
+      : named
+        ? '自动识别 start/end 文件夹与 control / target 结构 · 拖到另一侧预览区可指定加载到另一栏'
+        : '拖到左侧预览 → 左栏 · 右侧预览 → 右栏 · 其他位置 → 自动识别 start/end 与 control / target';
     ov.hidden = false;
     $('#panel-left').classList.toggle('is-drop-target', side === 'left');
     $('#panel-right').classList.toggle('is-drop-target', side === 'right');
@@ -1772,7 +1830,7 @@
   function bindResize() {
     window.addEventListener('resize', debounce(() => {
       if (UI.compare.on) renderCompare();
-      else { renderPanel('left'); renderPanel('right'); }
+      else { renderPanel('left'); if (!UI.single.on) renderPanel('right'); }
       if (CROP.open && !$('#modal-crop').hidden) layoutCropEditor();
     }, 230));
   }
@@ -1834,6 +1892,10 @@
       if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         e.preventDefault();
         const dir = e.key === 'ArrowUp' ? -1 : 1;
+        if (UI.single.on) {
+          navigateSingle('left', dir < 0 ? 'prev' : 'next');
+          return;
+        }
         if (listSide && S && S[listSide].files.length) {
           const p = S[listSide];
           const idx = Math.max(0, Math.min(p.total - 1, p.index + dir));
@@ -1846,6 +1908,7 @@
 
       if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
         e.preventDefault();
+        if (UI.single.on) return; // 单图模式屏蔽配对标记
         const dir = e.key === 'ArrowLeft' ? -1 : 1;
         if (e.shiftKey) {
           if (UI.compare.on) adjustCompareDivider(dir * 0.03);
@@ -1857,12 +1920,14 @@
 
       if (e.key === 'Backspace') {
         e.preventDefault();
-        deleteBoth();
+        if (UI.single.on) deleteSingle('left');
+        else deleteBoth();
         return;
       }
 
       if (e.key === 'Escape') {
         if (UI.fullscreen) { setFullscreen(false); return; }
+        if (UI.single.on) { setSingle(false); return; }
         if (UI.compare.on) { setCompare(false); return; }
       }
     });
