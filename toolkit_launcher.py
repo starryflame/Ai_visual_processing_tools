@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """AI 视觉处理工具集 · 统一启动器（WebUI 版）入口。
 
-启动本地服务并在默认浏览器打开工具集主页；按 Ctrl+C 或网页右上角 ⏻ 退出。
+启动本地服务（FastAPI + uvicorn）并在默认浏览器打开工具集主页；按 Ctrl+C 或网页右上角 ⏻ 退出。
 
     python toolkit_launcher.py                 # 默认 http://127.0.0.1:8770
     python toolkit_launcher.py --port 9000
@@ -83,6 +83,8 @@ def main() -> None:
     port = _pick_port(args.host, args.port)
     url = f"http://{display_host}:{port}/"
 
+    import uvicorn
+
     from launcher.server import app  # noqa: E402  （放在参数解析 / 端口检测之后）
 
     print()
@@ -105,9 +107,10 @@ def main() -> None:
 
         threading.Thread(target=_open, daemon=True).start()
 
-    logging.getLogger("werkzeug").setLevel(logging.WARNING)
+    logging.getLogger("uvicorn.error").setLevel(logging.WARNING)
+    logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
     try:
-        app.run(host=args.host, port=port, debug=False, threaded=True, use_reloader=False)
+        uvicorn.run(app, host=args.host, port=port, log_level="warning", access_log=False)
     except KeyboardInterrupt:
         pass
     finally:

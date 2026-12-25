@@ -58,9 +58,9 @@ TOOLS_CONFIG = {
         {
             "name": "数据集标签提取",
             "path": "tools/tagging/label_extractor/label_extractor.py",
-            "desc": "从数据集目录递归收集所有txt标签文件，汇总合并为单一文本文件",
+            "desc": "Web 工具：从数据集目录递归收集所有 txt 标签文件，按顺序汇总合并为单一文本文件",
             "icon": "📋", "icon_color": "#7BA8CC",
-            "ui": "cli"
+            "ui": "web"
         }
     ],
     "图片处理": [
@@ -90,30 +90,30 @@ TOOLS_CONFIG = {
         {
             "name": "视频转图片",
             "path": "tools/video_processing/video_to_image/视频转图片.py",
-            "desc": "批量将视频逐帧导出为图片序列、支持webp/mp4等格式、多线程加速",
+            "desc": "Web 工具：把视频逐帧导出为 PNG 图片序列，支持单文件或整个文件夹，实时进度、日志与取消",
             "icon": "🎞️", "icon_color": "#EF6C00",
-            "ui": "cli"
+            "ui": "web"
         },
         {
             "name": "视频拆分工具",
             "path": "tools/video_processing/video_splitter/通用拆分视频.py",
-            "desc": "按指定秒数将视频切分为多个片段、保留音频、使用ffmpeg精确切割",
+            "desc": "Web 工具：按指定秒数将视频切分为多个片段、保留音频（ffmpeg 流复制），实时进度与日志",
             "icon": "✂️", "icon_color": "#FB8C00",
-            "ui": "cli"
+            "ui": "web"
         },
         {
             "name": "视频时长扩充",
             "path": "tools/video_processing/video_extender/扩充视频时长.py",
-            "desc": "将短视频通过慢放拉伸到目标时长(默认5秒)、固定帧率输出",
+            "desc": "Web 工具：把短视频通过重复帧拉伸到目标时长（默认 5 秒 / 16fps），原地替换，实时进度",
             "icon": "⏱️", "icon_color": "#F57C00",
-            "ui": "cli"
+            "ui": "web"
         },
         {
             "name": "批量修改帧率",
             "path": "tools/video_processing/frame_rate_changer/frame_rate_changer.py",
-            "desc": "用ffmpeg批量调整视频FPS(默认30fps)、保留音频流、支持多种格式",
+            "desc": "Web 工具：用 ffmpeg 批量调整文件夹内视频帧率（默认 30fps），保留音频流，成功后原地替换",
             "icon": "⚡", "icon_color": "#FF9800",
-            "ui": "cli"
+            "ui": "web"
         }
     ],
     "配对工具": [
@@ -143,9 +143,9 @@ TOOLS_CONFIG = {
         {
             "name": "改音频文件后缀",
             "path": "tools/media_conversion/music_kmg/music_kmg.py",
-            "desc": "扫描目录下所有 .kgm.flac 文件，批量重命名为 .kgm 后缀",
+            "desc": "Web 工具：扫描目录下所有 .kgm.flac 文件，批量重命名为 .kgm 后缀，实时日志",
             "icon": "🔓", "icon_color": "#26A69A",
-            "ui": "cli"
+            "ui": "web"
         }
     ],
     "文件处理": [
@@ -159,16 +159,16 @@ TOOLS_CONFIG = {
         {
             "name": "批量改文件名",
             "path": "tools/file_operations/batch_rename/batch_rename.py",
-            "desc": "批量删除文件名中的特定后缀(_real/_fake/_hd/_sd)，支持扩展后缀列表",
+            "desc": "Web 工具：批量删除文件名中的特定后缀（默认 _real/_fake/_hd/_sd，可在页面自定义）",
             "icon": "✏️", "icon_color": "#8D6E63",
-            "ui": "cli"
+            "ui": "web"
         },
         {
             "name": "TXT 逗号分隔转换",
             "path": "tools/file_operations/txt_formatter/txt_formatter.py",
-            "desc": "批量将TXT文件中中文逗号(，)替换为英文逗号(,)并删除所有空格",
+            "desc": "Web 工具：批量将 TXT 文件中的中文逗号（，）替换为英文逗号（,）并删除所有空格，原地写回",
             "icon": "📝", "icon_color": "#A1887F",
-            "ui": "cli"
+            "ui": "web"
         },
         {
             "name": "硬链接去重瘦身",
@@ -221,9 +221,9 @@ TOOLS_CONFIG = {
         {
             "name": "提示词提取",
             "path": "tools/comfyui/提示词提取.py",
-            "desc": "从ComfyUI生成的PNG图片或视频文件中提取工作流提示词(节点113文本)",
+            "desc": "Web 工具：从 ComfyUI 生成的 PNG 图片或视频中提取提示词（节点 113 文本），写入同名 txt 并复制原文件",
             "icon": "💬", "icon_color": "#7E57C2",
-            "ui": "cli"
+            "ui": "web"
         },
         {
             "name": "插帧工具",

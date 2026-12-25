@@ -71,15 +71,15 @@ footer{
 <h1 id="ai-视觉处理工具集">AI 视觉处理工具集</h1>
 <p><strong>打标 → 筛选 → 配对 → 转换 → 清洗 → ComfyUI 批处理</strong></p>
 <p>面向 AI 训练数据生产的一站式工具箱：28 个工具 · 9 大分类 · 统一 WebUI 启动器一键打开。</p>
-<p><a href="https://www.python.org/"><img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white"></a>
-<a href="https://www.microsoft.com/windows"><img alt="Platform" src="https://img.shields.io/badge/Platform-Windows-0078D4?style=flat-square&amp;logo=windows&amp;logoColor=white"></a>
-<a href="#工具总览"><img alt="Tools" src="https://img.shields.io/badge/Tools-28-brightgreen?style=flat-square"></a>
-<a href="toolkit_launcher.py"><img alt="Launcher" src="https://img.shields.io/badge/Launcher-WebUI-C8512F?style=flat-square&amp;logo=flask&amp;logoColor=white"></a>
-<a href="#技术栈"><img alt="GUI" src="https://img.shields.io/badge/GUI-PyQt5%20%7C%20Tkinter%20%7C%20Web-orange?style=flat-square"></a>
-<a href="#配置-ai-服务"><img alt="AI" src="https://img.shields.io/badge/AI-OpenAI%20Compatible-8E44AD?style=flat-square"></a></p>
+<p><a href="https://www.python.org/"><img alt="Python" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&amp;logo=python&amp;logoColor=white" /></a>
+<a href="https://www.microsoft.com/windows"><img alt="Platform" src="https://img.shields.io/badge/Platform-Windows-0078D4?style=flat-square&amp;logo=windows&amp;logoColor=white" /></a>
+<a href="#工具总览"><img alt="Tools" src="https://img.shields.io/badge/Tools-28-brightgreen?style=flat-square" /></a>
+<a href="toolkit_launcher.py"><img alt="Launcher" src="https://img.shields.io/badge/Launcher-FastAPI-C8512F?style=flat-square&amp;logo=fastapi&amp;logoColor=white" /></a>
+<a href="#技术栈"><img alt="GUI" src="https://img.shields.io/badge/GUI-PyQt5%20%7C%20Tkinter%20%7C%20Web-orange?style=flat-square" /></a>
+<a href="#配置-ai-服务"><img alt="AI" src="https://img.shields.io/badge/AI-OpenAI%20Compatible-8E44AD?style=flat-square" /></a></p>
 <p><img src="launcher_preview.png" alt="统一启动器预览" width="860"></p>
 </div>
-<hr>
+<hr />
 <h2 id="目录">目录</h2>
 <ul>
 <li><a href="#亮点">亮点</a></li>
@@ -93,17 +93,18 @@ footer{
 <li><a href="#常见问题">常见问题</a></li>
 <li><a href="#旧路径对照">旧路径对照</a></li>
 </ul>
-<hr>
+<hr />
 <h2 id="亮点">亮点</h2>
 <ul>
-<li><strong>统一 WebUI 启动器</strong> — Flask + 原生 JS，暖纸色双主题、分类侧栏、卡片网格、实时搜索、按使用频次排序；点一下即可拉起工具</li>
+<li><strong>统一 WebUI 启动器</strong> — FastAPI + uvicorn 后端 + 原生 JS 前端，暖纸色双主题、分类侧栏、卡片网格、实时搜索、按使用频次排序；有状态工具一键拉起独立窗口</li>
+<li><strong>无状态工具 Web 化</strong> — 9 个「跑一次就完事」的纯脚本工具（视频转图片 / 拆分 / 扩充 / 改帧率、标签提取、改后缀、批量改名、TXT 格式化、提示词提取）在启动器内同标签页打开 <code>/t/&lt;id&gt;</code> 工具页：参数表单、系统对话框选路径、后台任务实时进度与日志、随时取消、结果一键复制</li>
 <li><strong>完整打标链路</strong> — 打标 → 预览核对 → 词频统计 / 批量修改 → 过滤 → 汇总，全部遵循「标签与媒体同名 <code>.txt</code>」约定</li>
 <li><strong>AI 能力可选</strong> — 通过 OpenAI 兼容接口接入 LM Studio / Ollama / vLLM / DeepSeek / SiliconCloud 等视觉语言模型；不配置也能用手动功能</li>
 <li><strong>配对与清洗</strong> — 双面板人工配对、2D 哈希 + NCC 自动找同源图、硬链接去重瘦身、原图统一库迁移</li>
 <li><strong>安全操作</strong> — 破坏性操作默认预览或二次确认；重命名三阶段可回滚；去重与迁移都留 manifest / 报告，可还原</li>
 <li><strong>界面统一</strong> — 图片打标器、漫转写实控制台、统一启动器共用一套暖纸色 / 深色设计语言</li>
 </ul>
-<hr>
+<hr />
 <h2 id="快速开始">快速开始</h2>
 <h3 id="环境要求">环境要求</h3>
 <table>
@@ -148,7 +149,7 @@ pip install -r requirements.txt    # 不使用 uv 时
 # 方式二：命令行
 python toolkit_launcher.py
 </code></pre>
-<p>启动器本身也是网页应用：启动后自动在浏览器打开 <code>http://127.0.0.1:8770/</code>（<code>--port</code> 指定端口，<code>--no-browser</code> 不自动开浏览器）。批处理会先检查 <code>.venv\Scripts\python.exe</code>，缺失时提示先执行 <code>uv sync</code>。</p>
+<p>启动器本身也是网页应用（后端 FastAPI + uvicorn）：启动后自动在浏览器打开 <code>http://127.0.0.1:8770/</code>（<code>--port</code> 指定端口，<code>--no-browser</code> 不自动开浏览器）。批处理会先检查 <code>.venv\Scripts\python.exe</code>，缺失时提示先执行 <code>uv sync</code>。</p>
 <h3 id="配置-ai-服务">配置 AI 服务</h3>
 <p>打标、AI 图片筛选通过 <strong>OpenAI 兼容接口</strong> 调用视觉语言模型。在对应工具的 <code>config.ini</code> 中填写：</p>
 <pre><code class="language-ini">api_base_url = http://127.0.0.1:1234/v1   # 多数服务需要 /v1 后缀
@@ -156,22 +157,23 @@ api_key = ollama                           # 本地服务通常为 ollama 或 EM
 model_name = qwen/qwen3.5-27b
 </code></pre>
 <p>未配置 AI 服务时，标注、筛选、配对等工具的<strong>手动功能仍可正常使用</strong>。</p>
-<hr>
+<hr />
 <h2 id="统一启动器">统一启动器</h2>
-<p><code>toolkit_launcher.py</code> · <code>launcher/</code> · Flask + 原生 JS，默认 <code>http://127.0.0.1:8770/</code></p>
+<p><code>toolkit_launcher.py</code> · <code>launcher/</code> · FastAPI + uvicorn + 原生 JS，默认 <code>http://127.0.0.1:8770/</code></p>
 <ul>
 <li><strong>双主题界面</strong>：暖纸色 / 深色一键切换（记住选择），左侧分类导航 + 卡片网格，窄屏自适应</li>
-<li><strong>卡片信息</strong>：彩色图标、名称、描述、<code>WEB</code> / <code>GUI</code> / <code>CLI</code> 徽章、启动次数与启动按钮；文件缺失自动置灰</li>
+<li><strong>卡片信息</strong>：彩色图标、名称、描述、<code>WEB</code> / <code>GUI</code> / <code>CLI</code> 徽章、使用次数与操作按钮；文件缺失自动置灰</li>
+<li><strong>同标签页 Web 工具</strong>：9 个无状态工具标记 <code>WEB</code>，点击 <strong>打开</strong> 直接跳到 <code>/t/&lt;id&gt;</code> 工具页（不新开窗口、不发 <code>/api/launch</code>）；工具页含参数表单、后端弹 Windows 原生对话框选路径、后台任务进度条 / 实时日志 / 取消 / 结果展示，左上角「工具箱」返回原页面</li>
 <li><strong>实时搜索</strong>：顶部搜索框（按 <code>/</code> 聚焦）按工具名、描述、分类过滤，<code>Esc</code> 清空</li>
-<li><strong>使用频次排序</strong>：启动次数记在 <code>launcher_usage.json</code>，常用的分类与卡片自动靠前</li>
-<li><strong>独立进程启动</strong>：<code>subprocess.Popen</code> 拉起；GUI 工具 <code>CREATE_NO_WINDOW</code>，CLI / 网页应用 <code>CREATE_NEW_CONSOLE</code>，<strong>关闭启动器页面不会连带结束已启动的工具</strong></li>
+<li><strong>使用频次排序</strong>：使用次数记在 <code>launcher_usage.json</code>，常用的分类与卡片自动靠前（打开 Web 工具页计一次）</li>
+<li><strong>有状态工具独立进程</strong>：图片打标器、漫转写实、GUI 与 CLI 仍用 <code>subprocess.Popen</code> 拉起；GUI 工具 <code>CREATE_NO_WINDOW</code>，CLI 工具 <code>CREATE_NEW_CONSOLE</code>，<strong>关闭启动器页面不会连带结束已启动的工具</strong></li>
 <li><strong>路径自适应</strong>：全部基于项目根目录解析，换盘符 / 换机器无需改代码；<code>.html</code> 工具直接用默认浏览器打开</li>
-<li><strong>退出</strong>：网页右上角 ⏻ 二次确认后停止本地服务，或在控制台按 <code>Ctrl+C</code> / 关闭窗口</li>
+<li><strong>退出</strong>：网页右上角 ⏻ 二次确认后先取消运行中的 Web 工具任务，再停止本地服务；也可在控制台按 <code>Ctrl+C</code> / 关闭窗口</li>
 </ul>
-<hr>
+<hr />
 <h2 id="工具总览">工具总览</h2>
-<p><strong>共 28 个工具：13 个桌面 GUI + 2 个网页应用 + 13 个命令行脚本。</strong></p>
-<p>类型：<code>Web</code> 网页应用 · <code>GUI</code> 桌面界面 · <code>CLI</code> 交互式脚本</p>
+<p><strong>共 28 个工具：13 个桌面 GUI + 11 个 Web + 4 个命令行脚本。</strong></p>
+<p>类型：<code>Web</code> 启动器内网页工具 / 网页应用 · <code>GUI</code> 桌面界面 · <code>CLI</code> 交互式脚本</p>
 <table>
 <thead>
 <tr>
@@ -221,8 +223,8 @@ model_name = qwen/qwen3.5-27b
 <tr>
 <td></td>
 <td>数据集标签提取</td>
-<td style="text-align: center;"><code>CLI</code></td>
-<td>递归汇总目录下全部 txt 标签</td>
+<td style="text-align: center;"><code>Web</code></td>
+<td>递归汇总目录下全部 txt 标签，写成单个文本</td>
 <td><code>tools/tagging/label_extractor/label_extractor.py</code></td>
 </tr>
 <tr>
@@ -249,28 +251,28 @@ model_name = qwen/qwen3.5-27b
 <tr>
 <td>视频处理</td>
 <td>视频转图片</td>
-<td style="text-align: center;"><code>CLI</code></td>
-<td>逐帧导出图片序列，多线程加速</td>
+<td style="text-align: center;"><code>Web</code></td>
+<td>逐帧导出 PNG 图片序列，支持单文件 / 文件夹</td>
 <td><code>tools/video_processing/video_to_image/视频转图片.py</code></td>
 </tr>
 <tr>
 <td></td>
 <td>视频拆分工具</td>
-<td style="text-align: center;"><code>CLI</code></td>
-<td>按秒切割并保留音频</td>
+<td style="text-align: center;"><code>Web</code></td>
+<td>按秒切割并保留音频（ffmpeg 流复制）</td>
 <td><code>tools/video_processing/video_splitter/通用拆分视频.py</code></td>
 </tr>
 <tr>
 <td></td>
 <td>视频时长扩充</td>
-<td style="text-align: center;"><code>CLI</code></td>
-<td>慢放 / 补帧拉伸到目标时长</td>
+<td style="text-align: center;"><code>Web</code></td>
+<td>重复帧拉伸到目标时长（默认 5s / 16fps）</td>
 <td><code>tools/video_processing/video_extender/扩充视频时长.py</code></td>
 </tr>
 <tr>
 <td></td>
 <td>批量修改帧率</td>
-<td style="text-align: center;"><code>CLI</code></td>
+<td style="text-align: center;"><code>Web</code></td>
 <td>ffmpeg 批量改 FPS，原地替换</td>
 <td><code>tools/video_processing/frame_rate_changer/frame_rate_changer.py</code></td>
 </tr>
@@ -298,7 +300,7 @@ model_name = qwen/qwen3.5-27b
 <tr>
 <td></td>
 <td>改音频文件后缀</td>
-<td style="text-align: center;"><code>CLI</code></td>
+<td style="text-align: center;"><code>Web</code></td>
 <td><code>.kgm.flac</code> 批量改名为 <code>.kgm</code></td>
 <td><code>tools/media_conversion/music_kmg/music_kmg.py</code></td>
 </tr>
@@ -312,14 +314,14 @@ model_name = qwen/qwen3.5-27b
 <tr>
 <td></td>
 <td>批量改文件名</td>
-<td style="text-align: center;"><code>CLI</code></td>
-<td>删除文件名中的指定后缀</td>
+<td style="text-align: center;"><code>Web</code></td>
+<td>删除文件名中的指定后缀，可自定义列表</td>
 <td><code>tools/file_operations/batch_rename/batch_rename.py</code></td>
 </tr>
 <tr>
 <td></td>
 <td>TXT 逗号分隔转换</td>
-<td style="text-align: center;"><code>CLI</code></td>
+<td style="text-align: center;"><code>Web</code></td>
 <td>中文逗号转英文并去空格</td>
 <td><code>tools/file_operations/txt_formatter/txt_formatter.py</code></td>
 </tr>
@@ -368,7 +370,7 @@ model_name = qwen/qwen3.5-27b
 <tr>
 <td></td>
 <td>提示词提取</td>
-<td style="text-align: center;"><code>CLI</code></td>
+<td style="text-align: center;"><code>Web</code></td>
 <td>从 PNG / 视频元数据反查工作流提示词</td>
 <td><code>tools/comfyui/提示词提取.py</code></td>
 </tr>
@@ -381,7 +383,7 @@ model_name = qwen/qwen3.5-27b
 </tr>
 </tbody>
 </table>
-<hr>
+<hr />
 <h2 id="工具详解">工具详解</h2>
 <h3 id="打标与标签">打标与标签</h3>
 <p>数据生产的核心链路：<strong>打标 → 预览核对 → 词频 / 批量修改 → 过滤筛除 → 汇总</strong>。标签写在图片 / 视频<strong>同名的 <code>.txt</code></strong> 中。</p>
@@ -410,8 +412,8 @@ model_name = qwen/qwen3.5-27b
 <p><code>tools/tagging/label_filter/</code> · PyQt5</p>
 <p>源文件夹 ↔ 目标文件夹双面板手动筛图：缩略图异步生成（视频取首帧封面）、逐张预览、复制到目标（自动带上同名 <code>.txt</code>）、双击确认删除当前媒体、内嵌视频播放与进度拖拽。</p>
 <h4 id="数据集标签提取">数据集标签提取</h4>
-<p><code>tools/tagging/label_extractor/</code> · 脚本</p>
-<p>递归收集源目录下所有 <code>.txt</code> 标签内容，合并写入 <code>extracted_content_&lt;时间戳&gt;.txt</code>。</p>
+<p><code>tools/tagging/label_extractor/label_extractor.py</code> · Web 工具（启动器内 <code>/t/label_extract</code>）</p>
+<p>在工具页填入<strong>源文件夹</strong>与<strong>目标文件夹</strong>（目标不存在会自动创建），递归收集源目录下所有 <code>.txt</code> 标签内容，按顺序合并写入 <code>extracted_content_&lt;时间戳&gt;.txt</code>，每个文件内容后空两行，完成后页面直接给出结果统计与文本预览。原脚本仍可单独在命令行运行。</p>
 <h3 id="图片处理">图片处理</h3>
 <h4 id="图片缩放工具">图片缩放工具</h4>
 <p><code>tools/image_processing/image_resizer/</code> · PyQt5</p>
@@ -479,35 +481,35 @@ model_name = qwen/qwen3.5-27b
 <p>ZIP 打包使用 CDN 上的 JSZip：完全离线首次打开时裁剪仍可用，但"打包下载"会提示库未加载。</p>
 </blockquote>
 <h3 id="视频处理">视频处理</h3>
-<p>均为交互式脚本，从启动器打开会带独立控制台窗口。</p>
+<p>四个工具均已 <strong>Web 化</strong>：在启动器卡片点 <strong>打开</strong> 进入 <code>/t/&lt;id&gt;</code> 工具页（同标签页跳转），路径可用文本框直接粘贴或点按钮弹 Windows 系统对话框选择；提交后任务在启动器后台线程执行，实时显示进度条、当前步骤与日志，可随时「取消任务」，完成后给出结果摘要。原脚本保持未改动，仍可在命令行独立运行。</p>
 <table>
 <thead>
 <tr>
 <th>工具</th>
-<th>交互方式</th>
+<th>参数</th>
 <th>功能</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td>视频转图片</td>
-<td>依次输入路径 / 每秒帧数 / 输出目录 / 线程数</td>
-<td>OpenCV 逐帧导出图片序列，支持单文件与文件夹批量，tqdm 进度，中文路径编码处理</td>
+<td>视频或文件夹路径、每秒张数（默认 1）、输出文件夹名（默认 <code>extracted_frames</code>）</td>
+<td>OpenCV 逐帧导出 PNG 序列（<code>&lt;原名&gt;_&lt;六位编号&gt;.png</code>）；单文件输出到视频同级目录，文件夹模式按视频顺序处理（每个视频预留 100000 编号空间）</td>
 </tr>
 <tr>
 <td>视频拆分工具</td>
-<td>输入视频路径 + 间隔秒数</td>
-<td>按秒切分为 <code>&lt;原名&gt;_segments/</code> 下的多个片段，保留音频，ffmpeg 快速切割</td>
+<td>视频文件路径、分割间隔秒数</td>
+<td>按秒切分为 <code>&lt;原名&gt;_segments/&lt;原名&gt;_part_001.mp4</code> 等片段，保留音频（ffmpeg <code>-c copy</code> 流复制，不重新编码）</td>
 </tr>
 <tr>
 <td>视频时长扩充</td>
-<td>输入文件夹路径</td>
-<td>通过帧重复把短视频拉伸到 5 秒（16fps），帧数不足时补最后一帧</td>
+<td>视频文件夹路径（递归）、目标帧率（默认 16）、目标时长（默认 5 秒）</td>
+<td>对时长不足的视频通过重复帧拉伸到目标时长并统一帧率，<strong>原地替换原文件</strong>；已够长的视频跳过；逐条列出处理 / 跳过 / 失败数量</td>
 </tr>
 <tr>
 <td>批量修改帧率</td>
-<td>输入文件夹（或命令行传参）+ 目标帧率</td>
-<td>ffmpeg <code>fps</code> 滤镜批量改帧率（默认 30），音频流直接复制；<strong>成功后原地替换原文件</strong>，执行前有确认提示</td>
+<td>视频文件夹路径（当前层级）、目标帧率（默认 30）</td>
+<td>ffmpeg <code>fps</code> 滤镜批量改帧率，音频流直接复制；<strong>成功后原地替换原文件</strong>，失败自动清理临时文件</td>
 </tr>
 </tbody>
 </table>
@@ -534,8 +536,8 @@ model_name = qwen/qwen3.5-27b
 <p><code>tools/media_conversion/media_converter/transform.py</code> · Tkinter</p>
 <p>批量转换图片 / 视频 / 音频，或把视频转成 GIF：图片走 Pillow + OpenCV 双路径；视频 ffmpeg 优先、OpenCV 兜底，GIF 可设帧率与宽高；音频支持 mp3 / wav / flac / aac / ogg；<code>ThreadPoolExecutor(4)</code> 并行帧处理，带进度与日志面板。</p>
 <h4 id="改音频文件后缀">改音频文件后缀</h4>
-<p><code>tools/media_conversion/music_kmg/music_kmg.py</code></p>
-<p>扫描目录下 <code>.kgm.flac</code> 文件，批量重命名为 <code>.kgm</code>（可命令行传目录，否则交互输入）。</p>
+<p><code>tools/media_conversion/music_kmg/music_kmg.py</code> · Web 工具（<code>/t/audio_ext</code>）</p>
+<p>选目录后扫描当前层级下所有 <code>.kgm.flac</code> 文件，批量重命名为 <code>.kgm</code>；页面实时列出每个文件的重命名日志与成功 / 失败统计。</p>
 <h3 id="文件处理">文件处理</h3>
 <h4 id="文件夹批处理工具">文件夹批处理工具</h4>
 <p><code>tools/file_operations/folder_batch/folder_batch.py</code> · PyQt5 · 3 个 Tab</p>
@@ -563,11 +565,11 @@ model_name = qwen/qwen3.5-27b
 </table>
 <p>后台 <code>ProcessingWorker(QThread)</code> 执行，进度信号驱动界面。</p>
 <h4 id="批量改文件名">批量改文件名</h4>
-<p><code>tools/file_operations/batch_rename/batch_rename.py</code></p>
-<p>删除文件名中的特定后缀（默认 <code>_real</code> / <code>_fake</code> / <code>_hd</code> / <code>_sd</code>，可扩展），只处理当前层级文件。</p>
+<p><code>tools/file_operations/batch_rename/batch_rename.py</code> · Web 工具（<code>/t/batch_rename</code>）</p>
+<p>删除文件名中的特定后缀（默认 <code>_real</code> / <code>_fake</code> / <code>_hd</code> / <code>_sd</code>，可在页面用逗号或空格自定义列表），只处理当前层级文件，目标文件名已存在时自动跳过并记入日志。</p>
 <h4 id="txt-逗号分隔转换">TXT 逗号分隔转换</h4>
-<p><code>tools/file_operations/txt_formatter/txt_formatter.py</code></p>
-<p>把目录内所有 <code>.txt</code> 的中文逗号 <code>，</code> 换成英文 <code>,</code>，并删除全部空格，用于统一标签分隔符。</p>
+<p><code>tools/file_operations/txt_formatter/txt_formatter.py</code> · Web 工具（<code>/t/txt_formatter</code>）</p>
+<p>把目录内所有 <code>.txt</code> 的中文逗号 <code>，</code> 换成英文 <code>,</code>，并删除全部空格，用于统一标签分隔符；以 UTF-8 原地写回，只处理当前层级。</p>
 <h4 id="硬链接去重瘦身">硬链接去重瘦身</h4>
 <p><code>tools/file_operations/hardlink_dedup/hardlink_dedup.py</code></p>
 <p>同一份图片数据只保留一个真实副本，其余路径变成硬链接，<strong>不复制、不删除内容</strong>。</p>
@@ -699,9 +701,9 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
 <p><code>tools/comfyui/插帧.py</code></p>
 <p>选择输入 / 输出文件夹后，用 <code>工作流/视频插帧.json</code> 逐条排队处理视频，输出到 ComfyUI 默认目录或指定目录。</p>
 <h4 id="提示词提取">提示词提取</h4>
-<p><code>tools/comfyui/提示词提取.py</code></p>
-<p>从 ComfyUI 产物中反查提示词：PNG 读取 <code>Image.info["prompt"]</code>（节点 113 <code>CLIPTextEncode</code>），视频经 ffprobe 读 metadata comment 里的 workflow；可选仅图片 / 仅视频 / 全部，结果按文件写出。</p>
-<hr>
+<p><code>tools/comfyui/提示词提取.py</code> · Web 工具（<code>/t/prompt_extract</code>）</p>
+<p>从 ComfyUI 产物中反查提示词：PNG 读取 <code>Image.info["prompt"]</code>（节点 113 <code>CLIPTextEncode</code>），视频经 ffprobe 读 metadata comment 里的 workflow；工具页可填输入 / 输出文件夹并选择「全部 / 仅图片 / 仅视频」，递归扫描后将提示词写入输出目录的同名 <code>.txt</code> 并复制原文件，实时显示进度、日志与提取数量。</p>
+<hr />
 <h2 id="配置与数据">配置与数据</h2>
 <table>
 <thead>
@@ -776,13 +778,15 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
 <li><strong>可还原</strong>：硬链接去重和原图库迁移都会留 manifest / 迁移报告，操作可回退。</li>
 <li><strong>不入库</strong>：媒体文件、运行时状态、<code>.cache/</code>、<code>.workbuddy/</code> 已在 <code>.gitignore</code> 中排除。</li>
 </ul>
-<hr>
+<hr />
 <h2 id="项目结构">项目结构</h2>
 <pre><code>Ai_visual_processing_tools/
 ├── toolkit_launcher.py                 # 统一启动器 WebUI 入口（9 分类 / 28 工具）
-├── launcher/                           # 统一启动器（WebUI：Flask + 原生 JS）
-│   ├── server.py  config.py            # Flask 服务与启动 API / 工具清单与路径
-│   └── webui/                          # 单页前端 index.html / style.css / app.js / theme.js
+├── launcher/                           # 统一启动器（FastAPI + uvicorn + 原生 JS）
+│   ├── server.py  config.py            # FastAPI 服务与启动 / Web 工具 / 任务 / 对话框 API · 工具清单与路径
+│   ├── jobs.py  output.py              # 后台任务（进度 / 日志 / 取消）· stdout/stderr 与 logging 按线程分流捕获
+│   ├── webtools/                       # 9 个无状态工具的 Web 适配（base.py + 每工具一个适配模块，复用原脚本）
+│   └── webui/                          # 启动器 index.html / style.css / app.js / theme.js + 工具页 tool.html / tool.css / tool.js
 ├── 启动工具集.bat                       # Windows 一键启动
 ├── pyproject.toml / uv.lock            # uv 依赖定义
 ├── requirements.txt                    # pip 依赖清单（与 pyproject 保持一致）
@@ -834,7 +838,7 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
         ├── 插帧.py                     # 视频插帧
         └── 提示词提取.py                # PNG/视频元数据反查提示词
 </code></pre>
-<hr>
+<hr />
 <h2 id="技术栈">技术栈</h2>
 <table>
 <thead>
@@ -846,7 +850,7 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
 <tbody>
 <tr>
 <td><strong>界面</strong></td>
-<td>PyQt5（标签预览、手动过滤、缩放、文件夹批处理）、Tkinter（视频打标、配对、AI 筛选、媒体转换、音频拼接、PDF、ComfyUI 放大）、Web（图片打标器与统一启动器 Flask + 原生 JS、批量裁剪网页版、ComfyUI 控制台 FastAPI + 原生 JS）</td>
+<td>PyQt5（标签预览、手动过滤、缩放、文件夹批处理）、Tkinter（视频打标、配对、AI 筛选、媒体转换、音频拼接、PDF、ComfyUI 放大）、Web（图片打标器 Flask + 原生 JS、统一启动器 FastAPI + uvicorn + 原生 JS、批量裁剪网页版、ComfyUI 控制台 FastAPI + 原生 JS）</td>
 </tr>
 <tr>
 <td><strong>AI</strong></td>
@@ -862,7 +866,7 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
 </tr>
 <tr>
 <td><strong>并发</strong></td>
-<td><code>ThreadPoolExecutor</code>（批量 I/O、哈希、缩略图）、<code>threading.Thread</code>（Tk 不阻塞）、<code>QThread</code> + <code>pyqtSignal</code>（Qt 进度）</td>
+<td><code>ThreadPoolExecutor</code>（批量 I/O、哈希、缩略图）、<code>threading.Thread</code>（Tk 不阻塞、启动器 Web 工具后台任务）、<code>QThread</code> + <code>pyqtSignal</code>（Qt 进度）</td>
 </tr>
 <tr>
 <td><strong>配置</strong></td>
@@ -874,10 +878,12 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
 </tr>
 </tbody>
 </table>
-<hr>
+<hr />
 <h2 id="常见问题">常见问题</h2>
 <p><strong>Q：视频类工具报 <code>ffmpeg 不是内部或外部命令</code>？</strong>
-把 ffmpeg 加入系统 <code>PATH</code>，或确认 <code>ffmpeg -version</code> 在终端可用。视频拆分、改帧率、音频拼接、媒体转换都依赖它。</p>
+把 ffmpeg 加入系统 <code>PATH</code>，或确认 <code>ffmpeg -version</code> 在终端可用。视频拆分、改帧率、音频拼接、媒体转换都依赖它；启动器里的视频 Web 工具（拆分 / 批量改帧率）在 PATH 找不到时会自动回退到 <code>imageio-ffmpeg</code> 自带的 ffmpeg 二进制。</p>
+<p><strong>Q：启动器里 <code>WEB</code> 卡片和 <code>GUI</code> / <code>CLI</code> 卡片有什么区别？</strong>
+<code>WEB</code> 卡片是无状态、跑一次就完事的纯脚本工具：点击 <strong>打开</strong> 在<strong>同一标签页</strong>进入 <code>/t/&lt;id&gt;</code> 工具页，任务在启动器后台线程执行，可看进度 / 日志、可取消、可复制结果，点左上角「工具箱」返回。<code>GUI</code> / <code>CLI</code> 是有状态工具，仍在独立窗口 / 独立端口运行，关闭启动器页面不影响它们。运行中的 Web 任务在退出启动器时会被取消，离开工具页前浏览器也会提示确认。</p>
 <p><strong>Q：AI 打标 / 筛选一直失败或返回空？</strong>
 依次检查：<code>api_base_url</code> 是否带 <code>/v1</code>、服务是否已启动并加载视觉模型、<code>model_name</code> 与服务端一致、<code>api_key</code> 是否需要（本地服务常填 <code>ollama</code> / <code>EMPTY</code>）。配置页有"测试连接"可先验证。</p>
 <p><strong>Q：中文路径读图失败？</strong>
@@ -894,7 +900,7 @@ OpenCV 的 <code>imread</code> 在 Windows 下不支持非 ASCII 路径；现有
 <code>uv sync</code> 默认清理不在锁定清单里的包。已有环境（比如同时跑着本地模型服务）请用 <code>uv sync --inexact</code>，只补装、不删除。</p>
 <p><strong>Q：网页版裁剪点"打包下载"没反应？</strong>
 ZIP 功能依赖 CDN 上的 JSZip，首次离线打开会加载失败。联网打开一次，或改用逐张下载。</p>
-<hr>
+<hr />
 <h2 id="旧路径对照">旧路径对照</h2>
 <p>目录已从 <code>其他/</code> 平铺结构重构为 <code>tools/</code> 按用途分类，旧书签 / 脚本里的路径请按下表替换：</p>
 <table>
@@ -971,7 +977,7 @@ ZIP 功能依赖 CDN 上的 JSZip，首次离线打开会加载失败。联网�
 </tr>
 </tbody>
 </table>
-<hr>
+<hr />
 <p align="center"><sub>最后更新：2026/12/25</sub></p>
 </main>
 </body>

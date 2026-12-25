@@ -9,7 +9,7 @@
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/Platform-Windows-0078D4?style=flat-square&logo=windows&logoColor=white)](https://www.microsoft.com/windows)
 [![Tools](https://img.shields.io/badge/Tools-28-brightgreen?style=flat-square)](#工具总览)
-[![Launcher](https://img.shields.io/badge/Launcher-WebUI-C8512F?style=flat-square&logo=flask&logoColor=white)](toolkit_launcher.py)
+[![Launcher](https://img.shields.io/badge/Launcher-FastAPI-C8512F?style=flat-square&logo=fastapi&logoColor=white)](toolkit_launcher.py)
 [![GUI](https://img.shields.io/badge/GUI-PyQt5%20%7C%20Tkinter%20%7C%20Web-orange?style=flat-square)](#技术栈)
 [![AI](https://img.shields.io/badge/AI-OpenAI%20Compatible-8E44AD?style=flat-square)](#配置-ai-服务)
 
@@ -36,7 +36,8 @@
 
 ## 亮点
 
-- **统一 WebUI 启动器** — Flask + 原生 JS，暖纸色双主题、分类侧栏、卡片网格、实时搜索、按使用频次排序；点一下即可拉起工具
+- **统一 WebUI 启动器** — FastAPI + uvicorn 后端 + 原生 JS 前端，暖纸色双主题、分类侧栏、卡片网格、实时搜索、按使用频次排序；有状态工具一键拉起独立窗口
+- **无状态工具 Web 化** — 9 个「跑一次就完事」的纯脚本工具（视频转图片 / 拆分 / 扩充 / 改帧率、标签提取、改后缀、批量改名、TXT 格式化、提示词提取）在启动器内同标签页打开 `/t/<id>` 工具页：参数表单、系统对话框选路径、后台任务实时进度与日志、随时取消、结果一键复制
 - **完整打标链路** — 打标 → 预览核对 → 词频统计 / 批量修改 → 过滤 → 汇总，全部遵循「标签与媒体同名 `.txt`」约定
 - **AI 能力可选** — 通过 OpenAI 兼容接口接入 LM Studio / Ollama / vLLM / DeepSeek / SiliconCloud 等视觉语言模型；不配置也能用手动功能
 - **配对与清洗** — 双面板人工配对、2D 哈希 + NCC 自动找同源图、硬链接去重瘦身、原图统一库迁移
@@ -77,7 +78,7 @@ pip install -r requirements.txt    # 不使用 uv 时
 python toolkit_launcher.py
 ```
 
-启动器本身也是网页应用：启动后自动在浏览器打开 `http://127.0.0.1:8770/`（`--port` 指定端口，`--no-browser` 不自动开浏览器）。批处理会先检查 `.venv\Scripts\python.exe`，缺失时提示先执行 `uv sync`。
+启动器本身也是网页应用（后端 FastAPI + uvicorn）：启动后自动在浏览器打开 `http://127.0.0.1:8770/`（`--port` 指定端口，`--no-browser` 不自动开浏览器）。批处理会先检查 `.venv\Scripts\python.exe`，缺失时提示先执行 `uv sync`。
 
 ### 配置 AI 服务
 
@@ -95,23 +96,24 @@ model_name = qwen/qwen3.5-27b
 
 ## 统一启动器
 
-`toolkit_launcher.py` · `launcher/` · Flask + 原生 JS，默认 `http://127.0.0.1:8770/`
+`toolkit_launcher.py` · `launcher/` · FastAPI + uvicorn + 原生 JS，默认 `http://127.0.0.1:8770/`
 
 - **双主题界面**：暖纸色 / 深色一键切换（记住选择），左侧分类导航 + 卡片网格，窄屏自适应
-- **卡片信息**：彩色图标、名称、描述、`WEB` / `GUI` / `CLI` 徽章、启动次数与启动按钮；文件缺失自动置灰
+- **卡片信息**：彩色图标、名称、描述、`WEB` / `GUI` / `CLI` 徽章、使用次数与操作按钮；文件缺失自动置灰
+- **同标签页 Web 工具**：9 个无状态工具标记 `WEB`，点击 **打开** 直接跳到 `/t/<id>` 工具页（不新开窗口、不发 `/api/launch`）；工具页含参数表单、后端弹 Windows 原生对话框选路径、后台任务进度条 / 实时日志 / 取消 / 结果展示，左上角「工具箱」返回原页面
 - **实时搜索**：顶部搜索框（按 `/` 聚焦）按工具名、描述、分类过滤，`Esc` 清空
-- **使用频次排序**：启动次数记在 `launcher_usage.json`，常用的分类与卡片自动靠前
-- **独立进程启动**：`subprocess.Popen` 拉起；GUI 工具 `CREATE_NO_WINDOW`，CLI / 网页应用 `CREATE_NEW_CONSOLE`，**关闭启动器页面不会连带结束已启动的工具**
+- **使用频次排序**：使用次数记在 `launcher_usage.json`，常用的分类与卡片自动靠前（打开 Web 工具页计一次）
+- **有状态工具独立进程**：图片打标器、漫转写实、GUI 与 CLI 仍用 `subprocess.Popen` 拉起；GUI 工具 `CREATE_NO_WINDOW`，CLI 工具 `CREATE_NEW_CONSOLE`，**关闭启动器页面不会连带结束已启动的工具**
 - **路径自适应**：全部基于项目根目录解析，换盘符 / 换机器无需改代码；`.html` 工具直接用默认浏览器打开
-- **退出**：网页右上角 ⏻ 二次确认后停止本地服务，或在控制台按 `Ctrl+C` / 关闭窗口
+- **退出**：网页右上角 ⏻ 二次确认后先取消运行中的 Web 工具任务，再停止本地服务；也可在控制台按 `Ctrl+C` / 关闭窗口
 
 ---
 
 ## 工具总览
 
-**共 28 个工具：13 个桌面 GUI + 2 个网页应用 + 13 个命令行脚本。**
+**共 28 个工具：13 个桌面 GUI + 11 个 Web + 4 个命令行脚本。**
 
-类型：`Web` 网页应用 · `GUI` 桌面界面 · `CLI` 交互式脚本
+类型：`Web` 启动器内网页工具 / 网页应用 · `GUI` 桌面界面 · `CLI` 交互式脚本
 
 | 分类 | 工具 | 类型 | 一句话说明 | 入口 |
 |------|------|:----:|------------|------|
@@ -120,28 +122,28 @@ model_name = qwen/qwen3.5-27b
 | | 标签预览管理器 | `GUI` | 图片/视频混合浏览、标签编辑、双击删除 | `tools/tagging/label_manager/pic_video_label_manager.py` |
 | | 词频统计工具 | `GUI` | 标签词频排序、批量替换、AI 重新生成 | `tools/tagging/word_frequency/词频统计.py` |
 | | 图片视频标签过滤 | `GUI` | 按标签筛选、多选批量导出或删除 | `tools/tagging/label_filter/label_filter_ui.py` |
-| | 数据集标签提取 | `CLI` | 递归汇总目录下全部 txt 标签 | `tools/tagging/label_extractor/label_extractor.py` |
+| | 数据集标签提取 | `Web` | 递归汇总目录下全部 txt 标签，写成单个文本 | `tools/tagging/label_extractor/label_extractor.py` |
 | 图片处理 | 图片缩放工具 | `GUI` | 批量压缩到指定文件大小 | `tools/image_processing/image_resizer/image_resizer.py` |
 | | 图片过滤工具 | `GUI` | AI 按自定义条件 YES / NO 筛选 | `tools/image_processing/image_filter/main.py` |
 | | 图片批量裁剪（网页版） | `Web` | 多比例裁剪、ZIP 导出、纯浏览器运行 | `tools/image_processing/image_crop/batch_image_crop_offline.html` |
-| 视频处理 | 视频转图片 | `CLI` | 逐帧导出图片序列，多线程加速 | `tools/video_processing/video_to_image/视频转图片.py` |
-| | 视频拆分工具 | `CLI` | 按秒切割并保留音频 | `tools/video_processing/video_splitter/通用拆分视频.py` |
-| | 视频时长扩充 | `CLI` | 慢放 / 补帧拉伸到目标时长 | `tools/video_processing/video_extender/扩充视频时长.py` |
-| | 批量修改帧率 | `CLI` | ffmpeg 批量改 FPS，原地替换 | `tools/video_processing/frame_rate_changer/frame_rate_changer.py` |
+| 视频处理 | 视频转图片 | `Web` | 逐帧导出 PNG 图片序列，支持单文件 / 文件夹 | `tools/video_processing/video_to_image/视频转图片.py` |
+| | 视频拆分工具 | `Web` | 按秒切割并保留音频（ffmpeg 流复制） | `tools/video_processing/video_splitter/通用拆分视频.py` |
+| | 视频时长扩充 | `Web` | 重复帧拉伸到目标时长（默认 5s / 16fps） | `tools/video_processing/video_extender/扩充视频时长.py` |
+| | 批量修改帧率 | `Web` | ffmpeg 批量改 FPS，原地替换 | `tools/video_processing/frame_rate_changer/frame_rate_changer.py` |
 | 配对工具 | 图片配对工具 | `GUI` | 双面板浏览、手动/自动配对、拼接导出 | `tools/pairing/image_pairing/main.py` |
 | | 相似度配对工具 | `GUI` | 2D 哈希 + NCC 自动找同源图 | `tools/pairing/similarity_pairing/main.py` |
 | 格式转换 | 全能媒体转换器 | `GUI` | 图片 / 视频 / 音频互转、视频转 GIF | `tools/media_conversion/media_converter/transform.py` |
-| | 改音频文件后缀 | `CLI` | `.kgm.flac` 批量改名为 `.kgm` | `tools/media_conversion/music_kmg/music_kmg.py` |
+| | 改音频文件后缀 | `Web` | `.kgm.flac` 批量改名为 `.kgm` | `tools/media_conversion/music_kmg/music_kmg.py` |
 | 文件处理 | 文件夹批处理工具 | `GUI` | 拆分 / 展平 / 打乱（图片与标签同组） | `tools/file_operations/folder_batch/folder_batch.py` |
-| | 批量改文件名 | `CLI` | 删除文件名中的指定后缀 | `tools/file_operations/batch_rename/batch_rename.py` |
-| | TXT 逗号分隔转换 | `CLI` | 中文逗号转英文并去空格 | `tools/file_operations/txt_formatter/txt_formatter.py` |
+| | 批量改文件名 | `Web` | 删除文件名中的指定后缀，可自定义列表 | `tools/file_operations/batch_rename/batch_rename.py` |
+| | TXT 逗号分隔转换 | `Web` | 中文逗号转英文并去空格 | `tools/file_operations/txt_formatter/txt_formatter.py` |
 | | 硬链接去重瘦身 | `CLI` | SHA-256 相同图片合并为硬链接，可还原 | `tools/file_operations/hardlink_dedup/hardlink_dedup.py` |
 | | 原图统一库迁移 | `CLI` | control 原图收进原图库并硬链接回原位置 | `tools/file_operations/control_pool/control_pool_migrate.py` |
 | 文档处理 | PDF 转图片工具 | `GUI` | PDF 每页转 PNG / JPG / WEBP | `tools/document_processing/pdf_to_image/pdf_to_image.py` |
 | 音频工具 | 多段音频拼接 | `GUI` | 多段音频按名称 / 时间排序合并 | `tools/audio/audio_merger/audio_merger_gui.py` |
 | ComfyUI AI 工具 | 批量动漫转写实（网页控制台） | `CLI` | 批处理参数、任务控制、对比浏览、重生成（控制台启动） | `tools/comfyui/batch_anime2real_viewer.py` |
 | | 批量图片放大（SeedVR2） | `GUI` | SeedVR2 批量放大，断点续跑 | `tools/comfyui/batch_image_upscale.py` |
-| | 提示词提取 | `CLI` | 从 PNG / 视频元数据反查工作流提示词 | `tools/comfyui/提示词提取.py` |
+| | 提示词提取 | `Web` | 从 PNG / 视频元数据反查工作流提示词 | `tools/comfyui/提示词提取.py` |
 | | 插帧工具 | `CLI` | ComfyUI VHS 节点视频插帧 | `tools/comfyui/插帧.py` |
 
 ---
@@ -192,9 +194,9 @@ model_name = qwen/qwen3.5-27b
 
 #### 数据集标签提取
 
-`tools/tagging/label_extractor/` · 脚本
+`tools/tagging/label_extractor/label_extractor.py` · Web 工具（启动器内 `/t/label_extract`）
 
-递归收集源目录下所有 `.txt` 标签内容，合并写入 `extracted_content_<时间戳>.txt`。
+在工具页填入**源文件夹**与**目标文件夹**（目标不存在会自动创建），递归收集源目录下所有 `.txt` 标签内容，按顺序合并写入 `extracted_content_<时间戳>.txt`，每个文件内容后空两行，完成后页面直接给出结果统计与文本预览。原脚本仍可单独在命令行运行。
 
 ### 图片处理
 
@@ -236,14 +238,14 @@ model_name = qwen/qwen3.5-27b
 
 ### 视频处理
 
-均为交互式脚本，从启动器打开会带独立控制台窗口。
+四个工具均已 **Web 化**：在启动器卡片点 **打开** 进入 `/t/<id>` 工具页（同标签页跳转），路径可用文本框直接粘贴或点按钮弹 Windows 系统对话框选择；提交后任务在启动器后台线程执行，实时显示进度条、当前步骤与日志，可随时「取消任务」，完成后给出结果摘要。原脚本保持未改动，仍可在命令行独立运行。
 
-| 工具 | 交互方式 | 功能 |
-|------|----------|------|
-| 视频转图片 | 依次输入路径 / 每秒帧数 / 输出目录 / 线程数 | OpenCV 逐帧导出图片序列，支持单文件与文件夹批量，tqdm 进度，中文路径编码处理 |
-| 视频拆分工具 | 输入视频路径 + 间隔秒数 | 按秒切分为 `<原名>_segments/` 下的多个片段，保留音频，ffmpeg 快速切割 |
-| 视频时长扩充 | 输入文件夹路径 | 通过帧重复把短视频拉伸到 5 秒（16fps），帧数不足时补最后一帧 |
-| 批量修改帧率 | 输入文件夹（或命令行传参）+ 目标帧率 | ffmpeg `fps` 滤镜批量改帧率（默认 30），音频流直接复制；**成功后原地替换原文件**，执行前有确认提示 |
+| 工具 | 参数 | 功能 |
+|------|------|------|
+| 视频转图片 | 视频或文件夹路径、每秒张数（默认 1）、输出文件夹名（默认 `extracted_frames`） | OpenCV 逐帧导出 PNG 序列（`<原名>_<六位编号>.png`）；单文件输出到视频同级目录，文件夹模式按视频顺序处理（每个视频预留 100000 编号空间） |
+| 视频拆分工具 | 视频文件路径、分割间隔秒数 | 按秒切分为 `<原名>_segments/<原名>_part_001.mp4` 等片段，保留音频（ffmpeg `-c copy` 流复制，不重新编码） |
+| 视频时长扩充 | 视频文件夹路径（递归）、目标帧率（默认 16）、目标时长（默认 5 秒） | 对时长不足的视频通过重复帧拉伸到目标时长并统一帧率，**原地替换原文件**；已够长的视频跳过；逐条列出处理 / 跳过 / 失败数量 |
+| 批量修改帧率 | 视频文件夹路径（当前层级）、目标帧率（默认 30） | ffmpeg `fps` 滤镜批量改帧率，音频流直接复制；**成功后原地替换原文件**，失败自动清理临时文件 |
 
 ### 配对工具
 
@@ -278,9 +280,9 @@ model_name = qwen/qwen3.5-27b
 
 #### 改音频文件后缀
 
-`tools/media_conversion/music_kmg/music_kmg.py`
+`tools/media_conversion/music_kmg/music_kmg.py` · Web 工具（`/t/audio_ext`）
 
-扫描目录下 `.kgm.flac` 文件，批量重命名为 `.kgm`（可命令行传目录，否则交互输入）。
+选目录后扫描当前层级下所有 `.kgm.flac` 文件，批量重命名为 `.kgm`；页面实时列出每个文件的重命名日志与成功 / 失败统计。
 
 ### 文件处理
 
@@ -298,15 +300,15 @@ model_name = qwen/qwen3.5-27b
 
 #### 批量改文件名
 
-`tools/file_operations/batch_rename/batch_rename.py`
+`tools/file_operations/batch_rename/batch_rename.py` · Web 工具（`/t/batch_rename`）
 
-删除文件名中的特定后缀（默认 `_real` / `_fake` / `_hd` / `_sd`，可扩展），只处理当前层级文件。
+删除文件名中的特定后缀（默认 `_real` / `_fake` / `_hd` / `_sd`，可在页面用逗号或空格自定义列表），只处理当前层级文件，目标文件名已存在时自动跳过并记入日志。
 
 #### TXT 逗号分隔转换
 
-`tools/file_operations/txt_formatter/txt_formatter.py`
+`tools/file_operations/txt_formatter/txt_formatter.py` · Web 工具（`/t/txt_formatter`）
 
-把目录内所有 `.txt` 的中文逗号 `，` 换成英文 `,`，并删除全部空格，用于统一标签分隔符。
+把目录内所有 `.txt` 的中文逗号 `，` 换成英文 `,`，并删除全部空格，用于统一标签分隔符；以 UTF-8 原地写回，只处理当前层级。
 
 #### 硬链接去重瘦身
 
@@ -421,9 +423,9 @@ python batch_anime2real_viewer.py --port 8765 --comfy 127.0.0.1:8188
 
 #### 提示词提取
 
-`tools/comfyui/提示词提取.py`
+`tools/comfyui/提示词提取.py` · Web 工具（`/t/prompt_extract`）
 
-从 ComfyUI 产物中反查提示词：PNG 读取 `Image.info["prompt"]`（节点 113 `CLIPTextEncode`），视频经 ffprobe 读 metadata comment 里的 workflow；可选仅图片 / 仅视频 / 全部，结果按文件写出。
+从 ComfyUI 产物中反查提示词：PNG 读取 `Image.info["prompt"]`（节点 113 `CLIPTextEncode`），视频经 ffprobe 读 metadata comment 里的 workflow；工具页可填输入 / 输出文件夹并选择「全部 / 仅图片 / 仅视频」，递归扫描后将提示词写入输出目录的同名 `.txt` 并复制原文件，实时显示进度、日志与提取数量。
 
 ---
 
@@ -457,9 +459,11 @@ python batch_anime2real_viewer.py --port 8765 --comfy 127.0.0.1:8188
 ```
 Ai_visual_processing_tools/
 ├── toolkit_launcher.py                 # 统一启动器 WebUI 入口（9 分类 / 28 工具）
-├── launcher/                           # 统一启动器（WebUI：Flask + 原生 JS）
-│   ├── server.py  config.py            # Flask 服务与启动 API / 工具清单与路径
-│   └── webui/                          # 单页前端 index.html / style.css / app.js / theme.js
+├── launcher/                           # 统一启动器（FastAPI + uvicorn + 原生 JS）
+│   ├── server.py  config.py            # FastAPI 服务与启动 / Web 工具 / 任务 / 对话框 API · 工具清单与路径
+│   ├── jobs.py  output.py              # 后台任务（进度 / 日志 / 取消）· stdout/stderr 与 logging 按线程分流捕获
+│   ├── webtools/                       # 9 个无状态工具的 Web 适配（base.py + 每工具一个适配模块，复用原脚本）
+│   └── webui/                          # 启动器 index.html / style.css / app.js / theme.js + 工具页 tool.html / tool.css / tool.js
 ├── 启动工具集.bat                       # Windows 一键启动
 ├── pyproject.toml / uv.lock            # uv 依赖定义
 ├── requirements.txt                    # pip 依赖清单（与 pyproject 保持一致）
@@ -518,11 +522,11 @@ Ai_visual_processing_tools/
 
 | 类别 | 技术 |
 |------|------|
-| **界面** | PyQt5（标签预览、手动过滤、缩放、文件夹批处理）、Tkinter（视频打标、配对、AI 筛选、媒体转换、音频拼接、PDF、ComfyUI 放大）、Web（图片打标器与统一启动器 Flask + 原生 JS、批量裁剪网页版、ComfyUI 控制台 FastAPI + 原生 JS） |
+| **界面** | PyQt5（标签预览、手动过滤、缩放、文件夹批处理）、Tkinter（视频打标、配对、AI 筛选、媒体转换、音频拼接、PDF、ComfyUI 放大）、Web（图片打标器 Flask + 原生 JS、统一启动器 FastAPI + uvicorn + 原生 JS、批量裁剪网页版、ComfyUI 控制台 FastAPI + 原生 JS） |
 | **AI** | OpenAI Python SDK（兼容 LM Studio / Ollama / vLLM / DeepSeek / SiliconCloud），视觉语言模型，base64 图片输入 |
 | **图像** | Pillow（格式转换、缩放、裁剪、动画 WebP、dHash / pHash）、OpenCV（帧读写、BGR↔RGB、视频封面）、QImage / QPixmap 渲染 |
 | **视频 / 音频** | OpenCV 帧处理 + ffmpeg / ffprobe（切割、改帧率、concat、音视频转换） |
-| **并发** | `ThreadPoolExecutor`（批量 I/O、哈希、缩略图）、`threading.Thread`（Tk 不阻塞）、`QThread` + `pyqtSignal`（Qt 进度） |
+| **并发** | `ThreadPoolExecutor`（批量 I/O、哈希、缩略图）、`threading.Thread`（Tk 不阻塞、启动器 Web 工具后台任务）、`QThread` + `pyqtSignal`（Qt 进度） |
 | **配置** | configparser INI、JSON 预设与断点、外部 txt 提示词、浏览器 localStorage（界面偏好） |
 | **环境** | uv（`pyproject.toml` + `uv.lock`），`pyqt5-qt5==5.15.2` 约束保证 Windows 有可用 wheel |
 
@@ -531,7 +535,10 @@ Ai_visual_processing_tools/
 ## 常见问题
 
 **Q：视频类工具报 `ffmpeg 不是内部或外部命令`？**
-把 ffmpeg 加入系统 `PATH`，或确认 `ffmpeg -version` 在终端可用。视频拆分、改帧率、音频拼接、媒体转换都依赖它。
+把 ffmpeg 加入系统 `PATH`，或确认 `ffmpeg -version` 在终端可用。视频拆分、改帧率、音频拼接、媒体转换都依赖它；启动器里的视频 Web 工具（拆分 / 批量改帧率）在 PATH 找不到时会自动回退到 `imageio-ffmpeg` 自带的 ffmpeg 二进制。
+
+**Q：启动器里 `WEB` 卡片和 `GUI` / `CLI` 卡片有什么区别？**
+`WEB` 卡片是无状态、跑一次就完事的纯脚本工具：点击 **打开** 在**同一标签页**进入 `/t/<id>` 工具页，任务在启动器后台线程执行，可看进度 / 日志、可取消、可复制结果，点左上角「工具箱」返回。`GUI` / `CLI` 是有状态工具，仍在独立窗口 / 独立端口运行，关闭启动器页面不影响它们。运行中的 Web 任务在退出启动器时会被取消，离开工具页前浏览器也会提示确认。
 
 **Q：AI 打标 / 筛选一直失败或返回空？**
 依次检查：`api_base_url` 是否带 `/v1`、服务是否已启动并加载视觉模型、`model_name` 与服务端一致、`api_key` 是否需要（本地服务常填 `ollama` / `EMPTY`）。配置页有"测试连接"可先验证。

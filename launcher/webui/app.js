@@ -103,11 +103,15 @@
 
   function cardHtml(t) {
     var usageCls = t.usage ? " used" : "";
-    var usageText = t.usage ? "已启动 " + t.usage + " 次" : "尚未启动";
+    var isWebTool = !!t.webTool;
+    var usageText = t.usage
+      ? (isWebTool ? "已使用 " : "已启动 ") + t.usage + " 次"
+      : (isWebTool ? "尚未使用" : "尚未启动");
     var disabled = t.exists ? "" : " disabled";
-    var launchLabel = t.exists ? "启动" : "文件缺失";
+    var btnLabel = t.exists ? (isWebTool ? "打开" : "启动") : "文件缺失";
+    var btnIcon = isWebTool ? "#i-arrow-right" : "#i-play";
     return (
-      '<article class="card' + (t.exists ? "" : " missing") + '" data-path="' + esc(t.path) + '" style="--tint:' + esc(t.iconColor) + '">' +
+      '<article class="card' + (t.exists ? "" : " missing") + '" data-path="' + esc(t.path) + '" data-web-tool="' + esc(t.webTool || "") + '" style="--tint:' + esc(t.iconColor) + '">' +
       '<span class="card-bar" aria-hidden="true"></span>' +
       '<div class="card-head">' +
       '<span class="card-icon" aria-hidden="true">' + t.icon + "</span>" +
@@ -117,9 +121,9 @@
       '<p class="card-desc" title="' + esc(t.desc) + '">' + esc(t.desc) + "</p>" +
       '<div class="card-foot">' +
       '<span class="card-usage' + usageCls + '">' + usageText + "</span>" +
-      '<button type="button" class="btn btn-launch" data-path="' + esc(t.path) + '"' + disabled + ">" +
-      launchLabel +
-      '<svg class="ic sm"><use href="#i-play"/></svg>' +
+      '<button type="button" class="btn btn-launch" data-path="' + esc(t.path) + '" data-web-tool="' + esc(t.webTool || "") + '"' + disabled + ">" +
+      btnLabel +
+      '<svg class="ic sm"><use href="' + btnIcon + '"/></svg>' +
       "</button>" +
       "</div>" +
       "</article>"
@@ -216,7 +220,7 @@
     var text =
       "共 <b>" + state.tools.length + "</b> 个工具" +
       " · GUI 界面 <b>" + gui + "</b>" +
-      " · 网页应用 <b>" + web + "</b>" +
+      " · 网页工具 <b>" + web + "</b>" +
       " · 命令行 <b>" + cli + "</b>";
     if (searching) text += " · 当前可见 <b>" + visibleCount + "</b>";
     $("status-text").innerHTML = text;
@@ -317,10 +321,14 @@
     clearBtn.addEventListener("click", clearSearch);
     $("btn-empty-clear").addEventListener("click", clearSearch);
 
-    // 主区点击：委托给启动按钮
+    // 主区点击：委托给启动按钮（Web 工具直接在当前标签页内打开工具页）
     $("sections").addEventListener("click", function (ev) {
       var btn = ev.target.closest(".btn-launch");
       if (!btn || btn.disabled) return;
+      if (btn.dataset.webTool) {
+        location.href = "/t/" + encodeURIComponent(btn.dataset.webTool);
+        return;
+      }
       launch(btn.dataset.path, btn);
     });
 
