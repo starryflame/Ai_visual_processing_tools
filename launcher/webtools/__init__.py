@@ -14,8 +14,8 @@ from typing import Any, Optional
 
 from ..config import TOOLS_CONFIG
 from . import (
-    audio_ext,
     batch_rename,
+    folder_batch,
     frame_rate,
     label_extract,
     prompt_extract,
@@ -31,11 +31,11 @@ _MODULES = [
     video_split,
     video_extend,
     frame_rate,
-    audio_ext,
     batch_rename,
     txt_formatter,
     label_extract,
     prompt_extract,
+    folder_batch,
 ]
 
 
@@ -104,6 +104,22 @@ def _as_number(field: dict[str, Any], value: Any) -> tuple[Optional[float], Opti
     return num, None
 
 
+def _is_active(field: dict[str, Any], clean: dict[str, Any]) -> bool:
+    """字段的 ``when`` 条件是否满足；不满足的字段跳过校验、不传给 run。"""
+    cond = field.get("when")
+    if not cond:
+        return True
+    ctrl = cond.get("field")
+    cur = clean.get(ctrl)
+    if cur is None:
+        return False
+    if "in" in cond:
+        return str(cur) in [str(v) for v in cond["in"]]
+    if "equals" in cond:
+        return str(cur) == str(cond["equals"])
+    return True
+
+
 def normalize_params(tool: dict[str, Any], raw: Any) -> tuple[Optional[dict[str, Any]], Optional[str]]:
     """按字段定义校验并清洗请求参数；返回 (clean_params, error_message)。"""
     raw = raw if isinstance(raw, dict) else {}
@@ -113,6 +129,10 @@ def normalize_params(tool: dict[str, Any], raw: Any) -> tuple[Optional[dict[str,
         name = field["name"]
         label = field.get("label", name)
         ftype = field.get("type", "text")
+        if not _is_active(field, clean):
+            # 条件字段未激活（如未选对应操作）：不校验必填，回填默认值
+            clean[name] = field.get("default")
+            continue
         value = raw.get(name, field.get("default"))
         required = bool(field.get("required")) or ftype == "path"
 
@@ -142,6 +162,8 @@ def normalize_params(tool: dict[str, Any], raw: Any) -> tuple[Optional[dict[str,
                 clean[name] = ""
                 continue
             path = Path(text)
+            if field.get("absolute") and not path.is_absolute():
+                return None, f"「{label}」需要填写绝对路径（如 J:\\save\\frames）"
             pick = field.get("pick", "dir")
             if not path.exists():
                 # 输出目录允许尚不存在（运行时自动创建）

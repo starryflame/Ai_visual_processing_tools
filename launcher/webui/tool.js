@@ -7,6 +7,7 @@
   var toolId = "";
   var meta = null;
   var controls = {};      // 字段名 -> 读取值的函数 / DOM 元素
+  var fieldBoxes = {};    // 字段名 -> 字段容器（用于按条件显示 / 隐藏）
   var jobId = null;
   var pollTimer = null;
   var running = false;
@@ -64,6 +65,32 @@
   }
 
   /* ---------------- 字段渲染 ---------------- */
+  // 条件字段：field.when = { field: "控制字段名", in: ["值1", "值2"] } 或 { field, equals: "值" }
+  function isFieldActive(field) {
+    var cond = field && field.when;
+    if (!cond || !cond.field) return true;
+    var getter = controls[cond.field];
+    var cur = getter ? String(getter()) : "";
+    if (Object.prototype.hasOwnProperty.call(cond, "in")) {
+      return (cond["in"] || []).map(String).indexOf(cur) !== -1;
+    }
+    if (cond.equals != null) return cur === String(cond.equals);
+    return true;
+  }
+
+  function applyConditions() {
+    if (!meta) return;
+    (meta.fields || []).forEach(function (field) {
+      var box = fieldBoxes[field.name];
+      if (box) box.hidden = !isFieldActive(field);
+    });
+  }
+
+  // 绝对路径判断：Windows 盘符（J:\ / J:/）、UNC（\\server\share）或 POSIX 根路径
+  function isAbsolutePath(value) {
+    return /^[A-Za-z]:[\\/]/.test(value) || /^\\\\[^\\]+\\[^\\]+/.test(value) || value.charAt(0) === "/";
+  }
+
   function makePathControl(field) {
     var row = document.createElement("div");
     row.className = "field-row";
@@ -126,6 +153,8 @@
     }
 
     if (type === "select") {
+      var wrap = document.createElement("div");
+      wrap.className = "select-wrap";
       var sel = document.createElement("select");
       sel.className = "field-select";
       sel.id = "f-" + field.name;
@@ -136,8 +165,9 @@
         sel.appendChild(o);
       });
       if (field.default != null) sel.value = String(field.default);
+      wrap.appendChild(sel);
       controls[field.name] = function () { return sel.value; };
-      return sel;
+      return wrap;
     }
 
     if (type === "checkbox") {
@@ -184,10 +214,12 @@
     var wrap = $("fields");
     wrap.innerHTML = "";
     controls = {};
+    fieldBoxes = {};
     (meta.fields || []).forEach(function (field) {
       var box = document.createElement("div");
       box.className = "field";
       box.dataset.field = field.name;
+      fieldBoxes[field.name] = box;
 
       var label = document.createElement("label");
       label.className = "field-label";
@@ -206,6 +238,7 @@
       }
       wrap.appendChild(box);
     });
+    applyConditions();
   }
 
   function resetFields() {
@@ -217,6 +250,7 @@
       if (type === "checkbox") el.checked = !!field.default;
       else el.value = field.default == null ? "" : field.default;
     });
+    applyConditions();
     toast("已恢复默认参数", "ok");
   }
 
@@ -224,6 +258,7 @@
     var params = {};
     if (!meta) return params;
     (meta.fields || []).forEach(function (field) {
+      if (!isFieldActive(field)) return;  // 当前操作用不到的字段不提交
       var getter = controls[field.name];
       if (getter) params[field.name] = getter();
     });
@@ -289,12 +324,18 @@
     var listEl = $("result-list");
     listEl.innerHTML = "";
     items.forEach(function (pair) {
+      var item = document.createElement("div");
+      item.className = "result-item";
       var dt = document.createElement("dt");
       dt.textContent = pair[0];
+      var value = pair[1] == null ? "" : String(pair[1]);
       var dd = document.createElement("dd");
-      dd.textContent = pair[1] == null ? "" : String(pair[1]);
-      listEl.appendChild(dt);
-      listEl.appendChild(dd);
+      dd.textContent = value;
+      dd.title = value;
+      if (value.length > 24) item.classList.add("long");  // 长路径 / 长文本用更小的字号
+      item.appendChild(dt);
+      item.appendChild(dd);
+      listEl.appendChild(item);
     });
     listEl.hidden = !items.length;
 
@@ -422,7 +463,7 @@
     // 基础必填校验（详细校验仍在后端）
     var missing = null;
     (meta.fields || []).forEach(function (field) {
-      if (missing) return;
+      if (missing || !isFieldActive(field)) return;
       var v = params[field.name];
       if ((field.required || field.type === "path") && (v == null || String(v).trim() === "")) {
         missing = field;
@@ -432,6 +473,20 @@
       var el = $("f-" + missing.name);
       if (el) el.focus();
       toast("请填写「" + (missing.label || missing.name) + "」", "err");
+      return;
+    }
+
+    // 绝对路径校验（字段带 absolute: true 时）
+    var badPath = null;
+    (meta.fields || []).forEach(function (field) {
+      if (badPath || !isFieldActive(field) || !field.absolute) return;
+      var val = String(params[field.name] == null ? "" : params[field.name]).trim();
+      if (val && !isAbsolutePath(val)) badPath = field;
+    });
+    if (badPath) {
+      var pathEl = $("f-" + badPath.name);
+      if (pathEl) pathEl.focus();
+      toast("「" + (badPath.label || badPath.name) + "」需要填写绝对路径", "err");
       return;
     }
 
@@ -479,12 +534,16 @@
 
   /* ---------------- 初始化 ---------------- */
   function applyMeta() {
+    var tint = meta.iconColor || "#C8512F";
     document.title = meta.name + " · AI 视觉处理工具集";
+    document.documentElement.style.setProperty("--tint", tint);  // 整页背景光晕 / 名片 / 图标统一用工具主色
     $("tool-name").textContent = meta.name;
     $("tool-sub").textContent = meta.subtitle || "WEB TOOL";
     $("tool-desc").textContent = meta.desc || "";
     $("tool-mark").textContent = meta.icon || "🧰";
-    $("tool-mark").style.setProperty("--tint", meta.iconColor || "#C8512F");
+    $("tool-mark").style.setProperty("--tint", tint);
+    var crumb = $("crumb-tool");
+    if (crumb) crumb.textContent = meta.name;
     $("tool-tags").innerHTML =
       '<span class="tag accent">WEB 工具</span>' +
       '<span class="tag">同标签页运行</span>' +
@@ -496,6 +555,8 @@
 
   function bind() {
     $("tool-form").addEventListener("submit", submitRun);
+    // 条件字段联动：下拉框等控件变化后重新计算字段的显示 / 隐藏
+    $("fields").addEventListener("change", applyConditions);
     $("btn-reset").addEventListener("click", resetFields);
     $("btn-cancel").addEventListener("click", cancelRun);
     $("btn-copy").addEventListener("click", copyResult);

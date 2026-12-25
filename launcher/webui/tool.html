@@ -27,6 +27,8 @@
   <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.5" y="8.5" width="11" height="11" rx="2"/><path d="M15.5 8.5V6.3c0-1-.8-1.8-1.8-1.8H6.3c-1 0-1.8.8-1.8 1.8v7.4c0 1 .8 1.8 1.8 1.8h2.2"/></symbol>
   <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3"/><path d="M19.6 4.6v4.2h-4.2"/></symbol>
   <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.8"/><path d="M12 7.4V12l3.2 1.9"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="9" cy="17" r="2.2"/></symbol>
+  <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3.5 13.9 9l5.6 1.9-5.6 2L12 18.5 10.1 12.9 4.5 10.9 10.1 9z"/></symbol>
 </svg>
 
 <div class="app" id="app">
@@ -37,12 +39,10 @@
       <svg class="ic"><use href="#i-arrow-left"/></svg>
       <span>工具箱</span>
     </a>
-    <div class="brand tool-brand">
-      <span class="tool-mark" id="tool-mark" aria-hidden="true">🧰</span>
-      <div class="brand-text">
-        <h1 id="tool-name">加载中…</h1>
-        <p id="tool-sub">WEB TOOL</p>
-      </div>
+    <div class="tool-crumb" aria-label="当前位置">
+      <span class="crumb-app">AI 视觉处理工具集</span>
+      <span class="crumb-sep">/</span>
+      <span class="crumb-page" id="crumb-tool">Web 工具</span>
     </div>
     <div class="top-actions">
       <span class="stat-chip" id="click-chip" hidden></span>
@@ -53,21 +53,35 @@
   </header>
 
   <!-- ======================= Body ======================= -->
-  <div class="tool-body">
+  <div class="tool-body" id="tool-body">
     <div class="tool-wrap">
-      <div class="tool-intro">
-        <p class="tool-desc" id="tool-desc">加载中…</p>
-        <span class="tool-tags" id="tool-tags"></span>
-      </div>
+
+      <!-- 工具名片 -->
+      <section class="tool-hero" id="tool-hero" aria-label="工具介绍">
+        <div class="hero-mark" id="tool-mark" aria-hidden="true">🧰</div>
+        <div class="hero-main">
+          <div class="hero-kicker">
+            <span class="hero-sub" id="tool-sub">WEB TOOL</span>
+            <span class="tool-tags" id="tool-tags"></span>
+          </div>
+          <h1 class="hero-name" id="tool-name">加载中…</h1>
+          <p class="hero-desc" id="tool-desc">加载中…</p>
+        </div>
+        <ol class="hero-steps" aria-label="使用步骤">
+          <li><b>1</b><span>填写参数</span></li>
+          <li><b>2</b><span>开始运行</span></li>
+          <li><b>3</b><span>查看结果</span></li>
+        </ol>
+      </section>
 
       <div class="tool-grid">
         <!-- 参数表单 -->
         <section class="panel form-panel" aria-label="参数设置">
           <div class="panel-head">
-            <h2><svg class="ic sm"><use href="#i-info"/></svg>参数设置</h2>
+            <h2><span class="panel-icon form"><svg class="ic sm"><use href="#i-sliders"/></svg></span>参数设置</h2>
             <span class="panel-hint">带 <b>*</b> 为必填</span>
           </div>
-          <form id="tool-form" autocomplete="off">
+          <form id="tool-form" autocomplete="off" novalidate>  <!-- 关闭浏览器原生校验提示：数字字段的 min/step 组合可能互相冲突（如默认值不落在 step 上），统一用页面 toast + 后端校验 -->
             <div id="fields" class="fields"></div>
             <div class="form-actions">
               <button class="btn primary" id="btn-run" type="submit">
@@ -86,7 +100,7 @@
         <!-- 运行面板 -->
         <section class="panel run-panel" aria-label="运行情况">
           <div class="panel-head">
-            <h2><svg class="ic sm"><use href="#i-clock"/></svg>运行情况</h2>
+            <h2><span class="panel-icon run"><svg class="ic sm"><use href="#i-clock"/></svg></span>运行情况</h2>
             <span class="state-badge idle" id="run-state">待运行</span>
           </div>
 
@@ -102,7 +116,7 @@
 
           <div class="result-box" id="result-box" hidden>
             <div class="sub-head">
-              <h3>运行结果</h3>
+              <h3><svg class="ic xs"><use href="#i-spark"/></svg>运行结果</h3>
               <button class="mini-btn" id="btn-copy" type="button"><svg class="ic xs"><use href="#i-copy"/></svg>复制结果</button>
             </div>
             <dl class="result-list" id="result-list"></dl>
@@ -114,7 +128,7 @@
 
           <div class="log-box">
             <div class="sub-head">
-              <h3>运行日志</h3>
+              <h3><span class="log-dots" aria-hidden="true"><i></i><i></i><i></i></span>运行日志</h3>
               <span class="log-count" id="log-count">0 行</span>
             </div>
             <pre class="log-pre" id="log-pre"><span class="log-placeholder">运行日志会实时显示在这里…</span></pre>

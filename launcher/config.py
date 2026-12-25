@@ -132,29 +132,13 @@ TOOLS_CONFIG = {
             "ui": "gui"
         }
     ],
-    "格式转换": [
-        {
-            "name": "全能媒体转换器",
-            "path": "tools/media_conversion/media_converter/transform.py",
-            "desc": "图片/视频/音频格式互转、视频转GIF(可控帧率分辨率)、批量处理",
-            "icon": "🔄", "icon_color": "#00897B",
-            "ui": "gui"
-        },
-        {
-            "name": "改音频文件后缀",
-            "path": "tools/media_conversion/music_kmg/music_kmg.py",
-            "desc": "Web 工具：扫描目录下所有 .kgm.flac 文件，批量重命名为 .kgm 后缀，实时日志",
-            "icon": "🔓", "icon_color": "#26A69A",
-            "ui": "web"
-        }
-    ],
     "文件处理": [
         {
             "name": "文件夹批处理工具",
             "path": "tools/file_operations/folder_batch/folder_batch.py",
-            "desc": "拆分大文件夹(保持图片/标签配对)、扁平化子目录、随机打乱文件名",
+            "desc": "Web 工具：拆分大文件夹(图片与同名标签同组)、扁平化子目录、按名称提取文件夹、打乱文件名，实时进度与日志",
             "icon": "📂", "icon_color": "#6D4C41",
-            "ui": "gui"
+            "ui": "web"
         },
         {
             "name": "批量改文件名",
@@ -183,24 +167,6 @@ TOOLS_CONFIG = {
             "desc": "把已有任务的 control 原图统一收进原图库，原位置换成指向库的硬链接（不复制数据）；默认预览",
             "icon": "🗄️", "icon_color": "#26A69A",
             "ui": "cli"
-        }
-    ],
-    "文档处理": [
-        {
-            "name": "PDF 转图片工具",
-            "path": "tools/document_processing/pdf_to_image/pdf_to_image.py",
-            "desc": "单个PDF或批量文件夹扫描、每页转PNG/JPG/WEBP、加密PDF自动弹窗输入密码、DPI可调",
-            "icon": "📄", "icon_color": "#607D8B",
-            "ui": "gui"
-        }
-    ],
-    "音频工具": [
-        {
-            "name": "多段音频拼接",
-            "path": "tools/audio/audio_merger/audio_merger_gui.py",
-            "desc": "多段音频合并拼接、支持按名称/修改时间排序、可选输出格式(mp3/wav/flac等)",
-            "icon": "🎵", "icon_color": "#E91E63",
-            "ui": "gui"
         }
     ],
     "ComfyUI AI 工具": [
