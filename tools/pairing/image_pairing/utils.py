@@ -1,30 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-双面板图片配对工具 - 工具函数
+双面板图片配对工具 - 工具函数（纯 PIL / 标准库，无界面依赖）
 """
+
+import os
+from pathlib import Path
 
 from PIL import Image
 
-
-def prepare_for_tk(img):
-    """为 Tk 显示准备图片，规避 Tk 8.6 透明像素的性能缺陷。
-
-    Tk 的 Tk_PhotoPutBlock 在遇到不规则的 alpha=0 透明像素时会退化为极慢路径
-    （Tk bug #919066 / Pillow issue #6022）：512x512 的透明图就可能耗时数秒，
-    大图会直接让界面卡死。把 alpha=0 提升为 1（肉眼无法分辨）即可走快速路径。
-    """
-    # 带透明色的调色板图交给 Tk 时会先转成 RGBA，这里同样先转换再修正 alpha
-    if img.mode == 'P' and 'transparency' in img.info:
-        img = img.convert('RGBA')
-    if img.mode != 'RGBA':
-        return img
-    alpha = img.getchannel('A')
-    if alpha.getextrema()[0] > 0:
-        return img
-    img = img.copy()
-    img.putalpha(alpha.point(lambda v: 1 if v == 0 else v))
-    return img
+from config import IMAGE_EXTENSIONS
 
 
 def fill_image_with_background(img, target_size, bg_color=(255, 255, 255)):
@@ -51,7 +36,7 @@ def fill_image_with_background(img, target_size, bg_color=(255, 255, 255)):
     paste_y = (target_h - new_height) // 2
 
     # 将缩放后的图片粘贴到背景中央
-    background.paste(img_resized, (paste_x, paste_y), img_resized if img.mode == 'RGBA' else None)
+    background.paste(img_resized, (paste_x, paste_y), img_resized if img_resized.mode == 'RGBA' else None)
 
     return background.convert('RGB')
 
@@ -143,8 +128,6 @@ def crop_to_square(img, portrait_crop='top', landscape_crop='center'):
 
 def generate_renamed_filename(original_name, index, total_count):
     """根据索引生成新的文件名（pair_001.jpg, pair_002.jpg...）"""
-    from pathlib import Path
-    name_part = Path(original_name).stem
     ext_part = Path(original_name).suffix
     # 使用三位序号，如 001, 002, ...
     new_name = f"pair_{index:03d}{ext_part}"
@@ -191,14 +174,9 @@ def stitch_pair_preview(img_left, img_right, bg_color=(255, 255, 255)):
 
 
 def get_image_files(folder_path):
-    """获取文件夹中的所有图片文件"""
-    from pathlib import Path
-    import os
-    from config import IMAGE_EXTENSIONS
-
-    if not folder_path or not os.path.exists(folder_path):
+    """获取文件夹中的所有图片文件（未排序）"""
+    if not folder_path or not os.path.isdir(folder_path):
         return []
-
     return [f for f in os.listdir(folder_path)
             if Path(f).suffix.lower() in IMAGE_EXTENSIONS]
 
@@ -220,8 +198,6 @@ def order_files_for_reading(files, reference_files=None):
     主文件名的位置对齐——target 与 control 扩展名不同也能保持同一顺序；
     参考列表里没有的文件按自身文件名的哈希排在后面。
     """
-    from pathlib import Path
-
     if reference_files:
         order = {}
         for i, name in enumerate(reference_files):

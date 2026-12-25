@@ -1,0 +1,553 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#EFECE6">
+<title>图片配对工具 · Pairing Desk</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<script>
+  try {
+    var t = localStorage.getItem('ip.theme');
+    if (t === 'dark') document.documentElement.dataset.theme = 'dark';
+  } catch (e) { /* 忽略隐私模式 */ }
+</script>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<!-- ======================= SVG icon sprite ======================= -->
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.6c.7 0 1.3.3 1.8.7l1.3 1.3h6.3A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></symbol>
+  <symbol id="i-pencil" viewBox="0 0 24 24"><path d="M12 20h8.5"/><path d="M16.4 3.6a2.2 2.2 0 0 1 3.1 3.1L7 19.2l-4.2 1.1L4 16.1z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.4L4 8.2"/><path d="M4 4v4.2h4.2"/><path d="M4 13a8 8 0 0 0 14.5 4.4L20 15.8"/><path d="M20 20v-4.2h-4.2"/></symbol>
+  <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="M15 5.5 8.5 12l6.5 6.5"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="M9 5.5 15.5 12 9 18.5"/></symbol>
+  <symbol id="i-chev-up" viewBox="0 0 24 24"><path d="M5.5 15 12 8.5 18.5 15"/></symbol>
+  <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="M5.5 9 12 15.5 18.5 9"/></symbol>
+  <symbol id="i-chevrons-up" viewBox="0 0 24 24"><path d="M6.5 15 12 9.5 17.5 15"/><path d="M6.5 20 12 14.5 17.5 20"/></symbol>
+  <symbol id="i-chevrons-down" viewBox="0 0 24 24"><path d="M6.5 9 12 14.5 17.5 9"/><path d="M6.5 4 12 9.5 17.5 4"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.6l4.5 4.5L19 7.4"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.2 7l.9 12.2c.1.7.7 1.3 1.4 1.3h7c.7 0 1.3-.6 1.4-1.3L17.8 7"/><path d="M10 11v5.5M14 11v5.5"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.6 8.6 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v7.8"/><path d="M7.1 6.6a7.6 7.6 0 1 0 9.8 0"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h1M10 10h1M13.5 10h1M17 10h1M8 14h8"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M3.5 6.5h3.2c4.2 0 6.2 11 10.4 11h3.4"/><path d="M3.5 17.5h3.2c1.2 0 2.2-.9 3.1-2.1"/><path d="M13.4 8.6c.9-1.2 1.9-2.1 3.1-2.1h3.6"/><path d="M17.5 3.8l2.9 2.7-2.9 2.7"/><path d="M17.5 14.8l2.9 2.7-2.9 2.7"/></symbol>
+  <symbol id="i-swap" viewBox="0 0 24 24"><path d="M4 8h13"/><path d="M14 4.5 17.5 8 14 11.5"/><path d="M20 16H7"/><path d="M10 12.5 6.5 16 10 19.5"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="8.6" cy="9.6" r="1.6"/><path d="M21 15.2l-4.6-4.6L5.2 19.5"/></symbol>
+  <symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 3.8 21.3 20H2.7z"/><path d="M12 9.5v4.8"/><circle cx="12" cy="17.1" r=".9" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.8"/><path d="M12 11v5.5"/><circle cx="12" cy="7.8" r=".9" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.8"/><path d="M8 12.4l2.8 2.8L16.4 9.4"/></symbol>
+  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3.5v11.5"/><path d="M7.5 10.5 12 15l4.5-4.5"/><path d="M4.5 19.5h15"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M11 3.5l1.9 4.9 4.9 1.9-4.9 1.9L11 17.1l-1.9-4.9-4.9-1.9 4.9-1.9z"/><path d="M18.6 14.4l.9 2.2 2.2.9-2.2.9-.9 2.2-.9-2.2-2.2-.9 2.2-.9z"/></symbol>
+  <symbol id="i-compare" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M12 4.5v15"/><path d="M8 9.2 6 12l2 2.8M16 9.2l2 2.8-2 2.8"/></symbol>
+  <symbol id="i-cover" viewBox="0 0 24 24"><rect x="3" y="4.5" width="7" height="15" rx="1.6"/><rect x="14" y="4.5" width="7" height="15" rx="1.6"/><path d="M10.4 12h3"/><path d="M12 10.2 13.8 12 12 13.8"/></symbol>
+  <symbol id="i-crop" viewBox="0 0 24 24"><path d="M6.5 3v13.5A1.5 1.5 0 0 0 8 18h13"/><path d="M3 6.5h13.5A1.5 1.5 0 0 1 18 8v13"/></symbol>
+  <symbol id="i-rotate" viewBox="0 0 24 24"><path d="M4 11a8 8 0 0 1 14-5.3L20 8"/><path d="M20 3.5V8h-4.5"/><path d="M20 13a8 8 0 0 1-14 5.3L4 16"/><path d="M4 20.5V16h4.5"/></symbol>
+  <symbol id="i-folder-open" viewBox="0 0 24 24"><path d="M3 8V6.5A1.5 1.5 0 0 1 4.5 5h4l1.5 1.5H19a1.5 1.5 0 0 1 1.5 1.5V10"/><path d="M3.6 10h17.8a1 1 0 0 1 .96 1.28l-1.9 6.6a2 2 0 0 1-1.92 1.45H5.4a2 2 0 0 1-1.92-1.45l-1.9-6.6A1 1 0 0 1 3.6 10z"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4.5 12h15"/><path d="M13 5.5 19.5 12 13 18.5"/></symbol>
+  <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3-3a4.5 4.5 0 0 0-6.4-6.4l-1.6 1.6"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3 3a4.5 4.5 0 0 0 6.4 6.4l1.6-1.6"/></symbol>
+</svg>
+
+<div class="app" id="app">
+
+  <!-- ======================= Top bar ======================= -->
+  <header class="topbar" id="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="currentColor"/><g fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M13.8 16.4a4.2 4.2 0 0 0 .3 6l1.9 1.9a4.2 4.2 0 0 0 5.9 0l2.8-2.8a4.2 4.2 0 0 0 0-5.9l-1.6-1.6"/><path d="M22.2 19.6a4.2 4.2 0 0 0-.3-6l-1.9-1.9a4.2 4.2 0 0 0-5.9 0l-2.8 2.8a4.2 4.2 0 0 0 0 5.9l1.6 1.6"/></g></svg>
+      </span>
+      <div class="brand-text">
+        <h1>图片配对</h1>
+        <p>PAIRING DESK</p>
+      </div>
+    </div>
+
+    <div class="folder-pill-wrap">
+      <button class="folder-pill" id="btn-export-folder" type="button" title="选择导出文件夹（点击弹出系统目录选择）">
+        <svg class="ic"><use href="#i-export"/></svg>
+        <span class="folder-pill-text">
+          <span class="folder-pill-name" id="export-folder-name">未设置导出文件夹</span>
+          <span class="folder-pill-path" id="export-folder-path">点击选择导出目录</span>
+        </span>
+      </button>
+      <button class="icon-btn tiny" id="btn-export-folder-edit" type="button" title="手动输入导出文件夹路径" aria-label="手动输入导出文件夹路径">
+        <svg class="ic"><use href="#i-pencil"/></svg>
+      </button>
+    </div>
+
+    <div class="top-spacer"></div>
+
+    <div class="top-actions">
+      <button class="icon-btn" id="btn-shortcuts" type="button" title="快捷键" aria-label="快捷键">
+        <svg class="ic"><use href="#i-keyboard"/></svg>
+      </button>
+      <button class="icon-btn" id="btn-theme" type="button" title="切换浅色 / 深色主题" aria-label="切换主题">
+        <svg class="ic"><use id="theme-icon" href="#i-moon"/></svg>
+      </button>
+      <button class="icon-btn quit-btn" id="btn-quit" type="button" title="退出程序（停止本地服务）" aria-label="退出程序">
+        <svg class="ic"><use href="#i-power"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ======================= Action bar ======================= -->
+  <div class="actionbar" id="actionbar">
+    <div class="action-left">
+      <button class="btn secondary" id="btn-compare" type="button" title="左右图叠加对比（中线跟随鼠标）">
+        <svg class="ic"><use href="#i-compare"/></svg><span>对比模式</span>
+      </button>
+      <button class="btn ghost" id="btn-cover" type="button" title="用当前左图覆盖当前右图（不可撤销）">
+        <svg class="ic"><use href="#i-cover"/></svg><span>左图覆盖右图</span>
+      </button>
+    </div>
+    <div class="action-right">
+      <label class="chip" title="导出为 start/end 格式：1_start.jpg / 1_end.jpg 直接存入输出文件夹（不勾选则导出 control/target 子目录）">
+        <input type="checkbox" id="opt-pair-format"><span>start/end 格式</span>
+      </label>
+      <label class="chip" title="勾选后每次导出都弹出导出配置对话框；不勾选则直接复制原图并按格式命名">
+        <input type="checkbox" id="opt-ask-export"><span>导出时询问选项</span>
+      </label>
+      <label class="chip" title="导出时在「配对预览」子文件夹生成左右拼接的预览图">
+        <input type="checkbox" id="opt-preview"><span>生成配对预览图</span>
+      </label>
+      <span class="action-sep"></span>
+      <button class="btn secondary" id="btn-auto-pair" type="button" title="自动匹配同名文件（或 N_start ↔ N_end）并批量导出">
+        <svg class="ic"><use href="#i-sparkles"/></svg><span>一键自动配对</span>
+      </button>
+      <button class="btn primary" id="btn-export" type="button" title="导出当前左右配对">
+        <svg class="ic"><use href="#i-export"/></svg><span>导出配对</span>
+      </button>
+    </div>
+  </div>
+
+  <!-- ======================= 批量导出进度行 ======================= -->
+  <div class="progressbar-row" id="progress-row" hidden>
+    <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+    <span class="progress-text" id="progress-text"></span>
+  </div>
+
+  <!-- ======================= Workspace ======================= -->
+  <main class="workspace" id="workspace">
+
+    <!-- 左列：配对列表 -->
+    <aside class="lists" id="lists-col" aria-label="配对列表">
+      <div class="lists-head">
+        <div class="lists-title">配对列表</div>
+        <label class="chip sm" id="shuffle-chip" title="与转写实一致：按文件名哈希稳定乱序；右栏跟随左栏顺序">
+          <input type="checkbox" id="opt-shuffle-read">
+          <svg class="ic xs"><use href="#i-shuffle"/></svg><span>乱序读取</span>
+        </label>
+      </div>
+      <div class="legend">
+        <span class="lg-dot marked"></span><span>已标记</span>
+        <span class="lg-dot paired"></span><span>已导出</span>
+      </div>
+      <section class="list-card" data-side="left">
+        <header class="list-head">
+          <span class="side-tag left">左</span>
+          <span class="list-name">左侧面板 · control</span>
+          <span class="count-chip" id="left-count">0</span>
+        </header>
+        <div class="list-scroll" id="left-list" tabindex="0" role="listbox" aria-label="左侧图片列表"></div>
+      </section>
+      <section class="list-card" data-side="right">
+        <header class="list-head">
+          <span class="side-tag right">右</span>
+          <span class="list-name">右侧面板 · target</span>
+          <span class="count-chip" id="right-count">0</span>
+        </header>
+        <div class="list-scroll" id="right-list" tabindex="0" role="listbox" aria-label="右侧图片列表"></div>
+      </section>
+    </aside>
+
+    <!-- 中列：左右预览 / 对比视图 -->
+    <section class="stage-col" id="stage-col">
+      <div class="previews" id="previews">
+
+        <!-- 左侧面板 -->
+        <article class="panel" id="panel-left">
+          <header class="panel-head">
+            <span class="side-pill left">左侧 · control</span>
+            <div class="folder-pill sm">
+              <button class="folder-pill-main" type="button" data-action="pick-folder" title="点击选择文件夹（自动识别 start/end 与 control/target 结构）">
+                <svg class="ic sm"><use href="#i-folder"/></svg>
+                <span class="folder-text" id="left-folder-text">未选择文件夹</span>
+              </button>
+              <button class="icon-btn tiny" type="button" data-action="edit-folder" title="手动输入路径" aria-label="手动输入左侧文件夹路径">
+                <svg class="ic xs"><use href="#i-pencil"/></svg>
+              </button>
+            </div>
+            <div class="panel-tools">
+              <button class="icon-btn tiny" type="button" data-action="refresh" title="刷新文件夹"><svg class="ic"><use href="#i-refresh"/></svg></button>
+              <button class="icon-btn tiny" type="button" data-action="prev" title="上一个"><svg class="ic"><use href="#i-chev-left"/></svg></button>
+              <button class="icon-btn tiny" type="button" data-action="next" title="下一个"><svg class="ic"><use href="#i-chev-right"/></svg></button>
+              <button class="icon-btn tiny danger-text" type="button" data-action="delete" title="删除当前图片（连带清理相关 TXT）"><svg class="ic"><use href="#i-trash"/></svg></button>
+            </div>
+          </header>
+          <div class="stage" id="left-stage" data-side="left">
+            <div class="stage-inner">
+              <img id="left-img" class="stage-img" alt="" draggable="false" hidden>
+            </div>
+            <div class="stage-hint" id="left-hint">点击上方文件夹按钮选择目录<br><span>也可把文件夹路径文字拖到这里</span></div>
+            <div class="stage-loading" id="left-loading" hidden><span class="spinner"></span></div>
+          </div>
+          <footer class="stage-foot">
+            <span class="stage-status" id="left-status">未选择文件夹</span>
+            <span class="zoom-chip" id="left-zoom" hidden>100%</span>
+          </footer>
+        </article>
+
+        <!-- 右侧面板 -->
+        <article class="panel" id="panel-right">
+          <header class="panel-head">
+            <span class="side-pill right">右侧 · target</span>
+            <div class="folder-pill sm">
+              <button class="folder-pill-main" type="button" data-action="pick-folder" title="点击选择文件夹（自动识别 start/end 与 control/target 结构）">
+                <svg class="ic sm"><use href="#i-folder"/></svg>
+                <span class="folder-text" id="right-folder-text">未选择文件夹</span>
+              </button>
+              <button class="icon-btn tiny" type="button" data-action="edit-folder" title="手动输入路径" aria-label="手动输入右侧文件夹路径">
+                <svg class="ic xs"><use href="#i-pencil"/></svg>
+              </button>
+            </div>
+            <div class="panel-tools">
+              <button class="icon-btn tiny" type="button" data-action="refresh" title="刷新文件夹"><svg class="ic"><use href="#i-refresh"/></svg></button>
+              <button class="icon-btn tiny" type="button" data-action="prev" title="上一个"><svg class="ic"><use href="#i-chev-left"/></svg></button>
+              <button class="icon-btn tiny" type="button" data-action="next" title="下一个"><svg class="ic"><use href="#i-chev-right"/></svg></button>
+              <button class="icon-btn tiny danger-text" type="button" data-action="delete" title="删除当前图片（连带清理相关 TXT）"><svg class="ic"><use href="#i-trash"/></svg></button>
+            </div>
+          </header>
+          <div class="stage" id="right-stage" data-side="right">
+            <div class="stage-inner">
+              <img id="right-img" class="stage-img" alt="" draggable="false" hidden>
+            </div>
+            <div class="stage-hint" id="right-hint">点击上方文件夹按钮选择目录<br><span>也可把文件夹路径文字拖到这里</span></div>
+            <div class="stage-loading" id="right-loading" hidden><span class="spinner"></span></div>
+          </div>
+          <footer class="stage-foot">
+            <span class="stage-status" id="right-status">未选择文件夹</span>
+            <span class="zoom-chip" id="right-zoom" hidden>100%</span>
+          </footer>
+        </article>
+      </div>
+
+      <!-- 对比模式 -->
+      <div class="compare-stage" id="compare-stage" hidden>
+        <div class="compare-head">
+          <div class="compare-title">
+            <svg class="ic sm"><use href="#i-compare"/></svg><span>对比模式</span>
+            <span class="compare-sub">中线跟随鼠标拖拽 · <kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd> 微调 · 左右分屏：左图在左、右图在右</span>
+          </div>
+          <div class="compare-names">
+            <span class="cmp-name" id="cmp-left-name">—</span>
+            <span class="cmp-vs">VS</span>
+            <span class="cmp-name" id="cmp-right-name">—</span>
+          </div>
+          <button class="btn ghost compact" id="btn-compare-exit" type="button">
+            <svg class="ic sm"><use href="#i-x"/></svg><span>退出对比</span>
+          </button>
+        </div>
+        <div class="compare-canvas" id="compare-canvas">
+          <div class="compare-box" id="compare-box" hidden>
+            <img class="cmp-img cmp-left" id="cmp-img-left" alt="" draggable="false">
+            <img class="cmp-img cmp-right" id="cmp-img-right" alt="" draggable="false">
+            <div class="cmp-line" id="cmp-line"></div>
+            <div class="cmp-handle" id="cmp-handle" title="拖动调整中线位置">
+              <svg viewBox="0 0 24 24"><path d="M9.5 7 4.5 12l5 5M14.5 7l5 5-5 5"/></svg>
+            </div>
+          </div>
+          <div class="compare-hint" id="compare-hint">两侧都有图片后显示对比</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右列：同步按钮 -->
+    <aside class="rail" id="rail" aria-label="同步操作">
+      <button class="rail-btn" id="btn-sync-prev" type="button" title="同步上一张 (↑)">
+        <svg class="ic"><use href="#i-chevrons-up"/></svg><span>上一张</span>
+      </button>
+      <button class="rail-btn" id="btn-sync-next" type="button" title="同步下一张 (↓)">
+        <svg class="ic"><use href="#i-chevrons-down"/></svg><span>下一张</span>
+      </button>
+      <div class="rail-sep"></div>
+      <button class="rail-btn danger" id="btn-sync-delete" type="button" title="同步删除当前左右图片 (Backspace)">
+        <svg class="ic"><use href="#i-trash"/></svg><span>删除</span>
+      </button>
+    </aside>
+  </main>
+
+  <!-- ======================= Status bar ======================= -->
+  <footer class="statusbar" id="statusbar">
+    <div class="status-main">
+      <span class="status-dot" id="status-dot"></span>
+      <span id="status-text">就绪</span>
+    </div>
+    <div class="status-keys" id="status-keys">
+      <span><kbd>Tab</kbd> 全屏</span>
+      <span><kbd>↑</kbd><kbd>↓</kbd> 切换</span>
+      <span><kbd>←</kbd> 标记</span>
+      <span><kbd>→</kbd> 取消</span>
+      <span><kbd>⌫</kbd> 删除</span>
+    </div>
+  </footer>
+
+  <div class="fullscreen-hint" id="fullscreen-hint" hidden>全屏模式 · 按 <kbd>Tab</kbd> 退出</div>
+</div>
+
+<!-- ======================= 确认对话框 ======================= -->
+<div class="modal-mask" id="modal-confirm" hidden>
+  <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <header class="modal-head">
+      <h2 id="confirm-title">确认</h2>
+      <button class="icon-btn tiny" type="button" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="modal-body">
+      <p class="confirm-msg" id="confirm-msg"></p>
+    </div>
+    <footer class="modal-foot">
+      <button class="btn ghost" id="confirm-cancel" type="button">取消</button>
+      <button class="btn danger" id="confirm-ok" type="button">确定</button>
+    </footer>
+  </div>
+</div>
+
+<!-- ======================= 导出配置对话框 ======================= -->
+<div class="modal-mask" id="modal-export" hidden>
+  <div class="modal modal-lg" role="dialog" aria-modal="true" aria-labelledby="export-title">
+    <header class="modal-head">
+      <div>
+        <h2 id="export-title">导出配置</h2>
+        <p class="modal-sub" id="export-sub"></p>
+      </div>
+      <button class="icon-btn tiny" type="button" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="modal-body export-body">
+
+      <section class="fgroup">
+        <div class="fgroup-title">图片尺寸处理</div>
+        <label class="radio"><input type="radio" name="sizeMode" value="0"><span>调整为两者中较小的宽高值</span></label>
+        <label class="radio"><input type="radio" name="sizeMode" value="1" checked><span>转为 1:1 正方形（裁剪：横图居中，竖图方向见下方）</span></label>
+        <label class="radio"><input type="radio" name="sizeMode" value="2"><span>转为 1:1 正方形（白色背景填充，保留完整内容）</span></label>
+        <label class="radio"><input type="radio" name="sizeMode" value="3"><span>统一调整为指定分辨率（直接缩放，不做裁剪/填充）</span></label>
+        <div class="sub-row" id="crop-dir-row">
+          <label>竖图裁剪方向
+            <select id="sel-portrait">
+              <option value="top">上方（top）</option>
+              <option value="center">中间（center）</option>
+              <option value="bottom">下方（bottom）</option>
+            </select>
+          </label>
+          <label>横图裁剪方向
+            <select id="sel-landscape">
+              <option value="left">左方（left）</option>
+              <option value="center" selected>中间（center）</option>
+              <option value="right">右方（right）</option>
+            </select>
+          </label>
+        </div>
+      </section>
+
+      <section class="fgroup">
+        <div class="fgroup-title">输出分辨率</div>
+        <div class="size-row">
+          <input type="text" id="in-custom-w" inputmode="numeric" placeholder="宽" autocomplete="off" aria-label="输出宽度">
+          <span class="times">×</span>
+          <input type="text" id="in-custom-h" inputmode="numeric" placeholder="高" autocomplete="off" aria-label="输出高度">
+          <span class="hint">（留空则使用处理后的原始尺寸）</span>
+        </div>
+      </section>
+
+      <section class="fgroup">
+        <div class="fgroup-title">文件命名方式</div>
+        <div id="naming-startend" hidden>
+          <div class="info-line">两两配对：1_start.jpg / 1_end.jpg（直接存入输出文件夹）</div>
+          <label class="field-label" for="in-text-content">TXT 内容（留空则不生成 数字.txt）：</label>
+          <textarea id="in-text-content" rows="3" spellcheck="false" placeholder="写入每对导出图对应的 1.txt、2.txt…；留空则复制源文件夹的 N.txt（若存在）"></textarea>
+        </div>
+        <div id="naming-ct">
+          <label class="radio"><input type="radio" name="renameMode" value="0"><span>保留原始文件名（统一导出为 .png）</span></label>
+          <label class="radio"><input type="radio" name="renameMode" value="1" checked><span>按序号重命名（pair_001.png, pair_002.png...）</span></label>
+        </div>
+        <label class="check" id="shuffle-row">
+          <input type="checkbox" id="in-shuffle"><span>随机打乱顺序</span>
+          <span class="hint" id="shuffle-hint"></span>
+        </label>
+      </section>
+
+      <section class="fgroup">
+        <div class="fgroup-title">裁剪区域</div>
+        <div class="crop-row">
+          <label class="check"><input type="checkbox" id="in-use-crop"><span>使用手动裁剪区域（按相同比例应用到两张图）</span></label>
+          <button class="btn secondary compact" id="btn-open-crop" type="button">
+            <svg class="ic sm"><use href="#i-crop"/></svg><span>设置区域</span>
+          </button>
+        </div>
+        <div class="hint crop-status" id="crop-status">未设置裁剪区域</div>
+      </section>
+
+      <section class="fgroup">
+        <div class="fgroup-title">数据增强</div>
+        <label class="check"><input type="checkbox" id="in-rotate"><span>每个图片对导出4个旋转版本（0°/90°/180°/270°）</span></label>
+      </section>
+
+      <section class="fgroup" id="fgroup-marked" hidden>
+        <div class="fgroup-title">导出范围</div>
+        <label class="check"><input type="checkbox" id="in-only-marked"><span id="only-marked-label">仅导出已手动标记的配对</span></label>
+        <div class="hint" id="only-marked-hint" hidden>提示：先用 ← 标记需要导出的配对</div>
+      </section>
+    </div>
+    <footer class="modal-foot export-foot">
+      <div class="export-count" id="export-count">将导出 0 对图片</div>
+      <div class="foot-btns">
+        <button class="btn ghost" type="button" data-close>取消</button>
+        <button class="btn primary" id="btn-export-ok" type="button">确定</button>
+      </div>
+    </footer>
+  </div>
+</div>
+
+<!-- ======================= 裁剪区域编辑器 ======================= -->
+<div class="modal-mask is-top" id="modal-crop" hidden>
+  <div class="modal modal-crop" role="dialog" aria-modal="true" aria-labelledby="crop-title">
+    <header class="modal-head">
+      <div>
+        <h2 id="crop-title">设置裁剪区域</h2>
+        <p class="modal-sub">在左侧当前图片上框选：拖框移动，拖四角拉伸；选定比例后自动等比约束</p>
+      </div>
+      <button class="icon-btn tiny" type="button" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="crop-editor-body">
+      <div class="crop-toolbar">
+        <span class="crop-toolbar-label">比例</span>
+        <button class="btn ghost compact crop-preset" type="button" data-ratio="1:1">1:1</button>
+        <button class="btn ghost compact crop-preset" type="button" data-ratio="4:3">4:3</button>
+        <button class="btn ghost compact crop-preset" type="button" data-ratio="16:9">16:9</button>
+        <button class="btn ghost compact crop-preset" type="button" data-ratio="3:2">3:2</button>
+        <button class="btn ghost compact crop-preset" type="button" data-ratio="9:16">9:16</button>
+        <button class="btn ghost compact crop-preset" type="button" data-ratio="">自由</button>
+        <span class="crop-sep"></span>
+        <input id="crop-ratio-input" type="text" value="1:1" spellcheck="false" autocomplete="off" aria-label="自定义比例">
+        <button class="btn secondary compact" id="btn-crop-apply-ratio" type="button">应用</button>
+        <span class="crop-ratio-cur" id="crop-ratio-cur">当前比例：自由</span>
+      </div>
+      <div class="crop-stage" id="crop-stage">
+        <div class="crop-frame" id="crop-frame" hidden>
+          <img id="crop-img" alt="" draggable="false">
+          <div class="crop-box" id="crop-box">
+            <span class="crop-handle" data-corner="0"></span>
+            <span class="crop-handle" data-corner="1"></span>
+            <span class="crop-handle" data-corner="2"></span>
+            <span class="crop-handle" data-corner="3"></span>
+          </div>
+        </div>
+        <div class="crop-hint" id="crop-hint">请先在左侧面板选中一张图片</div>
+      </div>
+      <div class="crop-info" id="crop-info"></div>
+    </div>
+    <footer class="modal-foot">
+      <div class="hint foot-note">确定后会自动勾选「使用手动裁剪区域」</div>
+      <div class="foot-btns">
+        <button class="btn ghost danger-text" id="btn-crop-clear" type="button">清除</button>
+        <button class="btn ghost" type="button" data-close>取消</button>
+        <button class="btn primary" id="btn-crop-ok" type="button">确定</button>
+      </div>
+    </footer>
+  </div>
+</div>
+
+<!-- ======================= 导出进度 / 结果 ======================= -->
+<div class="modal-mask is-top" id="modal-progress" hidden>
+  <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="progress-title">
+    <header class="modal-head">
+      <h2 id="progress-title">正在自动配对导出</h2>
+    </header>
+    <div class="modal-body">
+      <div class="progress-track big"><div class="progress-fill" id="modal-progress-fill"></div></div>
+      <div class="progress-line" id="modal-progress-text">正在准备...</div>
+      <div class="hint">请稍候，导出期间请勿在文件夹中操作文件，也不要关闭本页面。</div>
+    </div>
+  </div>
+</div>
+
+<div class="modal-mask is-top" id="modal-result" hidden>
+  <div class="modal modal-md" role="dialog" aria-modal="true" aria-labelledby="result-title">
+    <header class="modal-head">
+      <div class="result-title">
+        <span class="result-icon" id="result-icon"><svg class="ic"><use id="result-icon-use" href="#i-check-circle"/></svg></span>
+        <h2 id="result-title">完成</h2>
+      </div>
+      <button class="icon-btn tiny" type="button" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="modal-body">
+      <pre class="result-text" id="result-text"></pre>
+    </div>
+    <footer class="modal-foot">
+      <button class="btn primary" id="btn-result-ok" type="button">知道了</button>
+    </footer>
+  </div>
+</div>
+
+<!-- ======================= 手动输入路径 ======================= -->
+<div class="modal-mask" id="modal-path" hidden>
+  <div class="modal modal-sm" role="dialog" aria-modal="true" aria-labelledby="path-title">
+    <header class="modal-head">
+      <h2 id="path-title">输入文件夹路径</h2>
+      <button class="icon-btn tiny" type="button" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="modal-body">
+      <input id="path-input" type="text" spellcheck="false" autocomplete="off" placeholder="例如 D:\dataset\control">
+      <p class="hint" id="path-hint"></p>
+    </div>
+    <footer class="modal-foot">
+      <button class="btn ghost" type="button" data-close>取消</button>
+      <button class="btn primary" id="btn-path-ok" type="button">确定</button>
+    </footer>
+  </div>
+</div>
+
+<!-- ======================= 快捷键说明 ======================= -->
+<div class="modal-mask" id="modal-shortcuts" hidden>
+  <div class="modal modal-md" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title">
+    <header class="modal-head">
+      <h2 id="shortcuts-title">快捷键</h2>
+      <button class="icon-btn tiny" type="button" data-close aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="modal-body">
+      <table class="kv-table">
+        <tbody>
+          <tr><td><kbd>Tab</kbd></td><td>切换全屏（只保留左右预览；对比模式下禁用）</td></tr>
+          <tr><td><kbd>↑</kbd> / <kbd>↓</kbd></td><td>同步上一张 / 下一张（焦点在图片列表时，改为在列表中移动并自动对齐另一侧）</td></tr>
+          <tr><td><kbd>←</kbd></td><td>标记当前配对（橙色，供「仅导出已手动标记的配对」使用）</td></tr>
+          <tr><td><kbd>→</kbd></td><td>取消标记当前配对</td></tr>
+          <tr><td><kbd>Shift</kbd>+<kbd>←</kbd>/<kbd>→</kbd></td><td>对比模式下微调中线位置（±3%）</td></tr>
+          <tr><td><kbd>Backspace</kbd></td><td>同步删除当前左右图片（弹出确认框，再按一次 Backspace 等同「是」）</td></tr>
+          <tr><td>滚轮 / 拖拽</td><td>预览区缩放（10%–500%）/ 拖动图片；双击复位</td></tr>
+          <tr><td><kbd>Esc</kbd></td><td>关闭当前对话框 / 退出全屏</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <footer class="modal-foot">
+      <button class="btn primary" type="button" data-close>知道了</button>
+    </footer>
+  </div>
+</div>
+
+<!-- ======================= Toast 容器 ======================= -->
+<div class="toasts" id="toasts" aria-live="polite"></div>
+
+<!-- ======================= 退出遮罩 ======================= -->
+<div class="quit-screen" id="quit-screen" hidden>
+  <div class="quit-card">
+    <span class="quit-mark"><svg class="ic"><use href="#i-power"/></svg></span>
+    <h2>图片配对工具已停止</h2>
+    <p>本地服务已经退出，可以关闭此标签页了。</p>
+    <p class="hint">需要再次使用：在启动器里点击「图片配对工具 (WebUI)」，或运行 <code>python tools/pairing/image_pairing/main.py</code></p>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

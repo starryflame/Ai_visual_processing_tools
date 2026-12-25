@@ -1,21 +1,8 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-双面板图片配对工具
+双面板图片配对工具（WebUI 版）
+
+运行入口：``python main.py``（FastAPI + uvicorn，默认 http://127.0.0.1:8767）。
+核心逻辑在 ``core/``，前端静态资源在 ``webui/``。
 """
-
-from .main import main
-from .config import *
-from .gui import ImagePairToolGUI
-from .panel import ImagePanel
-from .utils import fill_image_with_background, crop_to_region, generate_renamed_filename, get_image_files
-
-__all__ = [
-    'main',
-    'ImagePairToolGUI',
-    'ImagePanel',
-    'fill_image_with_background',
-    'crop_to_region',
-    'generate_renamed_filename',
-    'get_image_files',
-]

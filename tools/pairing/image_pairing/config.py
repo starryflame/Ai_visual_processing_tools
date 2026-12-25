@@ -1,51 +1,39 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-双面板图片配对工具 - 配置文件
+双面板图片配对工具 · WebUI 配置
 """
 
-# 深色模式配色方案
-DARK_BG = "#2b2b2b"
-DARK_FG = "#ffffff"
-DARK_ENTRY_BG = "#3c3c3c"
-DARK_BUTTON_BG = "#4a4a4a"
-DARK_BUTTON_FG = "#ffffff"
-DARK_CONTAINER_BG = "#1e1e1e"
-DARK_HIGHLIGHT = "#0078d4"
+from pathlib import Path
 
-# 手动标记（选择性导出）的列表行颜色
-MARKED_BG = "#d98e04"
-MARKED_FG = "#ffffff"
+APP_ID = "image-pairing"
+APP_NAME = "图片配对工具"
+APP_VERSION = "2.0"
+APP_EN_DISPLAY = "PAIRING DESK"
+
+# 本地服务默认监听地址与端口（图片打标器 8766 / 漫转写实 8765）
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 8767
+
+BASE_DIR = Path(__file__).resolve().parent
+WEBUI_DIR = BASE_DIR / "webui"
 
 # 图片文件扩展名
 IMAGE_EXTENSIONS = ['.jpg', '.jpeg', '.png', '.webp', '.bmp']
 
-# 窗口默认尺寸
-DEFAULT_WINDOW_WIDTH = 1400
-DEFAULT_WINDOW_HEIGHT = 1000
+# 导出预览/拼接时固定的预览子目录名
+PREVIEW_FOLDER_NAME = "配对预览"
 
-# 图片展示区域默认高度
-IMAGE_AREA_HEIGHT = 800
+# ── 预览缩略图缓存（服务端内存 LRU）──
+THUMB_CACHE_BUDGET = 256 * 1024 * 1024  # 缩略图缓存上限（字节）
+THUMB_MIN_BOX = 64                       # 请求框下限（像素）
+THUMB_MAX_BOX = 2400                     # 请求框上限（像素）
+THUMB_DEFAULT_W = 1200                   # 未指定 box 时的默认宽
+THUMB_DEFAULT_H = 900                    # 未指定 box 时的默认高
+THUMB_JPEG_QUALITY = 88                  # 缩略图 JPEG 质量
 
-# ── 预览加载参数 ──
-PREVIEW_CACHE_BUDGET = 512 * 1024 * 1024  # 每个面板缩略图缓存上限（字节）
-PREVIEW_URGENT_WORKERS = 2               # 当前图片专用解码线程
-PREVIEW_PREFETCH_WORKERS = 3             # 预取 / 整目录预热线程
-PREVIEW_FORWARD = 12                     # 向后预取的张数
-PREVIEW_BACKWARD = 4                     # 向前预取的张数
-PREVIEW_WARMUP_MAX_FILES = 800           # 文件夹不超过该数量时后台整目录预热
-PREVIEW_WARMUP_STOP_RATIO = 0.9          # 缓存用量达到该比例时停止预热
-PREVIEW_BOX_MARGIN = 20                  # 缩略图四周留白
-PREVIEW_MIN_CANVAS_W = 400               # 画布最小宽度（与旧逻辑一致）
-PREVIEW_MIN_CANVAS_H = IMAGE_AREA_HEIGHT # 画布最小高度（与旧逻辑一致）
-PREVIEW_RESIZE_DEBOUNCE_MS = 250         # 画布尺寸变化防抖
-PREVIEW_RESIZE_MIN_DELTA = 8             # 尺寸变化小于该像素值不重新渲染
-PREVIEW_POLL_MS = 8                      # 主线程轮询后台结果间隔
-PREVIEW_PREFETCH_QUEUE_MAX = 24          # 预取队列上限，防止快速切换时堆积
+# 自动配对批量导出：并发线程上限（PIL 解码/缩放会释放 GIL，适度并发即可）
+EXPORT_MAX_WORKERS = 8
 
-# ── 对比模式参数 ──
-COMPARE_CACHE_BUDGET = 128 * 1024 * 1024 # 对比模式高清图缓存上限（字节）
-COMPARE_WORKERS = 2                      # 对比模式高清渲染线程
-COMPARE_RESIZE_DEBOUNCE_MS = 200         # 对比画布尺寸变化防抖
-COMPARE_POLL_MS = 12                     # 主线程轮询高清渲染结果间隔
-COMPARE_MIN_CANVAS = 50                  # 画布小于该尺寸时认为尚未布局完成
+# 与动漫转写实共用的乱序状态文件（读取 shuffle_order 作为「乱序读取」默认值）
+BATCH_STATE_FILE = BASE_DIR.parents[1] / "comfyui" / "batch_anime2real_state.json"

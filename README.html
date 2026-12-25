@@ -98,11 +98,12 @@ footer{
 <ul>
 <li><strong>统一 WebUI 启动器</strong> — FastAPI + uvicorn 后端 + 原生 JS 前端，暖纸色双主题、分类侧栏、卡片网格、实时搜索、按使用频次排序；有状态工具一键拉起独立窗口</li>
 <li><strong>无状态工具 Web 化</strong> — 9 个「跑一次就完事」的纯脚本工具（视频转图片 / 拆分 / 扩充 / 改帧率、标签提取、改后缀、批量改名、TXT 格式化、提示词提取）在启动器内同标签页打开 <code>/t/&lt;id&gt;</code> 工具页：参数表单、系统对话框选路径、后台任务实时进度与日志、随时取消、结果一键复制</li>
+<li><strong>图片配对工具 WebUI</strong> — 原 Tkinter 双面板配对工具搬进浏览器（独立 FastAPI 服务，默认 <code>http://127.0.0.1:8767/</code>）：对照浏览、标记、一键自动配对、原图对比模式、手动裁剪区域，以及完整的导出配置（尺寸 / 旋转 / 命名 / TXT / 预览拼接）全部保留</li>
 <li><strong>完整打标链路</strong> — 打标 → 预览核对 → 词频统计 / 批量修改 → 过滤 → 汇总，全部遵循「标签与媒体同名 <code>.txt</code>」约定</li>
 <li><strong>AI 能力可选</strong> — 通过 OpenAI 兼容接口接入 LM Studio / Ollama / vLLM / DeepSeek / SiliconCloud 等视觉语言模型；不配置也能用手动功能</li>
 <li><strong>配对与清洗</strong> — 双面板人工配对、2D 哈希 + NCC 自动找同源图、硬链接去重瘦身、原图统一库迁移</li>
 <li><strong>安全操作</strong> — 破坏性操作默认预览或二次确认；重命名三阶段可回滚；去重与迁移都留 manifest / 报告，可还原</li>
-<li><strong>界面统一</strong> — 图片打标器、漫转写实控制台、统一启动器共用一套暖纸色 / 深色设计语言</li>
+<li><strong>界面统一</strong> — 图片打标器、图片配对工具、漫转写实控制台、统一启动器共用一套暖纸色 / 深色设计语言</li>
 </ul>
 <hr />
 <h2 id="快速开始">快速开始</h2>
@@ -166,14 +167,14 @@ model_name = qwen/qwen3.5-27b
 <li><strong>同标签页 Web 工具</strong>：9 个无状态工具标记 <code>WEB</code>，点击 <strong>打开</strong> 直接跳到 <code>/t/&lt;id&gt;</code> 工具页（不新开窗口、不发 <code>/api/launch</code>）；工具页含参数表单、后端弹 Windows 原生对话框选路径、后台任务进度条 / 实时日志 / 取消 / 结果展示，左上角「工具箱」返回原页面</li>
 <li><strong>实时搜索</strong>：顶部搜索框（按 <code>/</code> 聚焦）按工具名、描述、分类过滤，<code>Esc</code> 清空</li>
 <li><strong>使用频次排序</strong>：使用次数记在 <code>launcher_usage.json</code>，常用的分类与卡片自动靠前（打开 Web 工具页计一次）</li>
-<li><strong>有状态工具独立进程</strong>：图片打标器、漫转写实、GUI 与 CLI 仍用 <code>subprocess.Popen</code> 拉起；GUI 工具 <code>CREATE_NO_WINDOW</code>，CLI 工具 <code>CREATE_NEW_CONSOLE</code>，<strong>关闭启动器页面不会连带结束已启动的工具</strong></li>
+<li><strong>有状态 WebUI 工具独立进程</strong>：图片打标器、图片配对工具、漫转写实、GUI 与 CLI 仍用 <code>subprocess.Popen</code> 拉起；独立 WebUI 在控制台窗口运行本地服务并自动打开浏览器，GUI 工具 <code>CREATE_NO_WINDOW</code>，CLI 工具 <code>CREATE_NEW_CONSOLE</code>，<strong>关闭启动器页面不会连带结束已启动的工具</strong></li>
 <li><strong>路径自适应</strong>：全部基于项目根目录解析，换盘符 / 换机器无需改代码；<code>.html</code> 工具直接用默认浏览器打开</li>
 <li><strong>退出</strong>：网页右上角 ⏻ 二次确认后先取消运行中的 Web 工具任务，再停止本地服务；也可在控制台按 <code>Ctrl+C</code> / 关闭窗口</li>
 </ul>
 <hr />
 <h2 id="工具总览">工具总览</h2>
-<p><strong>共 28 个工具：13 个桌面 GUI + 11 个 Web + 4 个命令行脚本。</strong></p>
-<p>类型：<code>Web</code> 启动器内网页工具 / 网页应用 · <code>GUI</code> 桌面界面 · <code>CLI</code> 交互式脚本</p>
+<p><strong>共 28 个工具：12 个桌面 GUI + 12 个 Web + 4 个命令行脚本。</strong></p>
+<p>类型：<code>Web</code> 启动器内网页工具 / 独立 WebUI（浏览器打开）· <code>GUI</code> 桌面界面 · <code>CLI</code> 交互式脚本</p>
 <table>
 <thead>
 <tr>
@@ -278,9 +279,9 @@ model_name = qwen/qwen3.5-27b
 </tr>
 <tr>
 <td>配对工具</td>
-<td>图片配对工具</td>
-<td style="text-align: center;"><code>GUI</code></td>
-<td>双面板浏览、手动/自动配对、拼接导出</td>
+<td>图片配对工具（WebUI）</td>
+<td style="text-align: center;"><code>Web</code></td>
+<td>双面板对照浏览、标记、一键自动配对、裁剪与批量导出</td>
 <td><code>tools/pairing/image_pairing/main.py</code></td>
 </tr>
 <tr>
@@ -514,13 +515,32 @@ model_name = qwen/qwen3.5-27b
 </tbody>
 </table>
 <h3 id="配对工具">配对工具</h3>
-<h4 id="图片配对工具">图片配对工具</h4>
-<p><code>tools/pairing/image_pairing/main.py</code> · Tkinter + tkinterdnd2</p>
-<p>三列布局（左图 / 控制区 / 右图），拖拽导入两侧文件夹，逐张比对并标记配对。</p>
+<h4 id="图片配对工具webui">图片配对工具（WebUI）</h4>
+<p><code>tools/pairing/image_pairing/</code> · FastAPI + uvicorn + 原生 JS · 默认 <code>http://127.0.0.1:8767/</code>（<code>--port / --host / --no-browser</code>，也可双击 <code>启动图片配对工具.bat</code>）</p>
+<p>浏览器里的双面板配对工作台（暖纸色 / 深色两套主题）：左侧对照图、右侧目标图，逐张核对、标记并导出。原 Tkinter 版已移除，界面与打标器、漫转写实控制台保持同一套设计语言。</p>
 <ul>
-<li><strong>浏览</strong>：<code>↑</code> / <code>↓</code> 同步上一张 / 下一张，滚轮缩放 10%–500%，双线程池缩略图；"乱序读取"默认沿用漫转写实最近一次的乱序设置，保证两边顺序一致</li>
-<li><strong>标记</strong>：<code>←</code> 标记 / <code>→</code> 取消（橙色高亮），<code>Backspace</code> 两次确认删除当前配对；<code>Tab</code> 全屏对比，中线跟随鼠标，<code>Shift+←/→</code> 微调</li>
-<li><strong>导出</strong>：较小编号 / 1:1 裁剪（竖图上下、横图居中等方向可选）/ 白底填充正方形 / 指定分辨率；支持 0° / 90° / 180° / 270° 四旋转版本、<code>pair_001</code> 重命名、同步复制同名 TXT、仅导出已标记配对、直接导出 <code>start/end</code> 目录结构</li>
+<li><strong>打开</strong>：左右面板头部的文件夹按钮（弹 Windows 原生对话框），也可点铅笔手动粘贴路径 / 把路径文字拖到预览区；smart 识别同一文件夹里的 <code>N_start.* / N_end.*</code> 命名或 <code>control/ + target/</code> 子目录时自动双填两侧，否则只加载到当前一侧；顶栏左侧的文件夹按钮（或铅笔）设置导出文件夹</li>
+<li><strong>浏览</strong>：右侧竖排按钮「上一张 / 下一张」同步切换两侧（各侧各有一组 刷新 / 上一张 / 下一张），都到头时提示无变化；「乱序读取」默认沿用漫转写实最近一次的乱序设置，开启后右栏按左栏顺序对齐；预览支持滚轮围绕光标缩放 10%–500%、拖拽平移、双击复位，相邻图片预取；缩略图由后端 LRU 缓存（256 MB）</li>
+<li><strong>列表与对齐</strong>：点击任一行，另一侧按 同名 → 同主文件名 → <code>N_start↔N_end</code> 自动对齐；状态栏显示当前序号 / 分辨率 / 大小</li>
+<li><strong>标记</strong>：<code>←</code> 标记 / <code>→</code> 取消（橙色高亮，已导出的配对显示绿色，图例见列表顶部）</li>
+<li><strong>对比模式</strong>：「对比模式」按钮或 <code>Tab</code> 全屏后把左右图叠加在同一块画布，红线中线跟随鼠标拖拽，<code>Shift+←/→</code> 每次 ±3% 微调；对比模式下 <code>Tab</code> 不生效，<code>Esc</code> 或「退出对比」返回</li>
+<li><strong>全屏</strong>：<code>Tab</code> 隐藏顶栏、列表、状态栏，只保留左右预览与最小提示</li>
+<li><strong>删除与覆盖</strong>：<code>Backspace</code> 两次确认同步删除当前左右两张图（一并清理同名 <code>.txt</code>；start/end 共用的 <code>N.txt</code> 仅当另一侧图片也已不存在时才删）；面板 🗑 可只删单侧；「左图覆盖右图」二次确认后把左图写入右侧原路径</li>
+<li><strong>导出当前配对</strong>：顶栏「导出配对」</li>
+<li>未勾选「导出时询问处理选项」：直接复制原图。start/end 格式按下一个空闲序号写成 <code>N_start / N_end</code>（保留源扩展名）并复制共用 <code>N.txt</code>；control/target 格式左右同名保留原名、否则写成 <code>pair_NNN</code>（并复制源 TXT）。导出后按钮置灰，切换图片后可再次导出</li>
+<li>勾选后弹出 <strong>导出配置</strong> 对话框，全部选项保留：<ul>
+<li>图片尺寸处理：<code>调整为两者中较小的宽高值</code> / <code>转为 1:1 正方形（裁剪，横图居中，竖图可选上 / 中 / 下）</code> / <code>转为 1:1 正方形（白色背景填充）</code> / <code>统一调整为指定分辨率（直接缩放）</code></li>
+<li>输出分辨率：自定义 宽 × 高（留空沿用处理后的原始尺寸；只填一半或非正整数会提示并阻止提交）</li>
+<li>文件命名方式：start/end 模式两两命名 <code>N_start / N_end</code>，可填 <strong>TXT 内容</strong> 写入 <code>N.txt</code>（留空则复制源文件夹的 <code>N.txt</code>）；control/target 模式可选 保留原始文件名（统一 <code>.png</code>）或 按序号重命名 <code>pair_001.png…</code></li>
+<li>裁剪区域：勾选「使用手动裁剪区域」后点「设置区域」在左侧当前图上框选——拖拽移动、拉四角缩放、比例预设 <code>1:1 / 4:3 / 16:9 / 3:2 / 9:16</code> 或自定义「宽:高」，按相同比例应用到两张图</li>
+<li>数据增强：每个图片对导出 4 个旋转版本（0° / 90° / 180° / 270°，文件名加 <code>_r90 / _r180 / _r270</code> 后缀）</li>
+<li>对话框底部实时显示「将导出 N 对图片」</li>
+</ul>
+</li>
+<li><strong>一键自动配对</strong>：扫描两侧文件夹（同名 stem 或 <code>N_start↔N_end</code> 数字配对，start/end 优先），弹出同一套导出配置，额外提供「仅导出已手动标记的配对」与「随机打乱顺序」（同时重排已有 <code>pair_</code> / <code>_rNNN</code> 文件及配套 TXT）；导出在后台线程池执行，页面显示进度条、进度弹窗（当前步骤 / 成功失败计数），完成后弹出结果摘要（成功 / 失败数量与输出目录）</li>
+<li><strong>配对预览拼接图</strong>：开关「生成配对预览图」后，导出时把左右图横向拼接保存到 <code>配对预览/</code> 子目录（随旋转版本一起生成）</li>
+<li><strong>快捷键</strong>：<code>Tab</code> 全屏 · <code>↑ / ↓</code> 同步切换（焦点在列表时只移动该侧并自动对齐另一侧）· <code>← / →</code> 标记 / 取消 · <code>Shift+←/→</code> 对比中线微调 · <code>Backspace</code> 同步删除（再按一次确认）· <code>Esc</code> 关闭对话框 / 退出全屏；右上角键盘图标可随时查看快捷键表</li>
+<li><strong>偏好与退出</strong>：开关偏好（start/end 命名、导出时询问、生成配对预览）与主题保存在浏览器 <code>localStorage</code>；右上角 ⏻ 二次确认后停止本地服务</li>
 </ul>
 <h4 id="相似度配对工具">相似度配对工具</h4>
 <p><code>tools/pairing/similarity_pairing/main.py</code> · Tkinter + tkinterdnd2</p>
@@ -725,6 +745,11 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
 <td>预设标签组、上次打开的文件夹与最近记录（运行期自动生成）</td>
 </tr>
 <tr>
+<td>图片配对工具界面偏好</td>
+<td>浏览器 <code>localStorage</code>（<code>ip.prefs</code> · <code>ip.theme</code>）</td>
+<td>导出开关、命名 / 预览偏好与主题，只存在本机浏览器（清除站点数据即重置）</td>
+</tr>
+<tr>
 <td>视频打标器配置</td>
 <td><code>tools/tagging/video_tagger/code/config.ini</code></td>
 <td>模型、帧率、采样帧数、窗口尺寸、过滤词</td>
@@ -814,7 +839,12 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
     │   ├── video_extender/             # 时长扩充
     │   └── frame_rate_changer/         # 批量改帧率
     ├── pairing/
-    │   ├── image_pairing/              # 双面板人工配对
+    │   ├── image_pairing/              # 图片配对工具（WebUI：FastAPI + 原生 JS）
+    │   │   ├── main.py  server.py       # 入口 / FastAPI 服务与 REST API
+    │   │   ├── core/                   # session（会话状态）/ exporter（导出与自动配对）/ thumbs（缩略图缓存）
+    │   │   ├── webui/                  # 单页前端 index.html / style.css / app.js / favicon.svg
+    │   │   ├── config.py  utils.py      # 配置常量 · 纯 PIL 图像处理工具
+    │   │   └── 启动图片配对工具.bat
     │   └── similarity_pairing/         # 双哈希 + NCC 自动配对
     ├── media_conversion/
     │   ├── media_converter/            # 图片/视频/音频/GIF 互转
@@ -850,7 +880,7 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
 <tbody>
 <tr>
 <td><strong>界面</strong></td>
-<td>PyQt5（标签预览、手动过滤、缩放、文件夹批处理）、Tkinter（视频打标、配对、AI 筛选、媒体转换、音频拼接、PDF、ComfyUI 放大）、Web（图片打标器 Flask + 原生 JS、统一启动器 FastAPI + uvicorn + 原生 JS、批量裁剪网页版、ComfyUI 控制台 FastAPI + 原生 JS）</td>
+<td>PyQt5（标签预览、手动过滤、缩放、文件夹批处理）、Tkinter（视频打标、相似度配对、AI 筛选、媒体转换、音频拼接、PDF、ComfyUI 放大）、Web（图片打标器 Flask + 原生 JS、图片配对工具 + 统一启动器 + ComfyUI 控制台 FastAPI + uvicorn + 原生 JS、批量裁剪网页版）</td>
 </tr>
 <tr>
 <td><strong>AI</strong></td>
@@ -883,7 +913,7 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
 <p><strong>Q：视频类工具报 <code>ffmpeg 不是内部或外部命令</code>？</strong>
 把 ffmpeg 加入系统 <code>PATH</code>，或确认 <code>ffmpeg -version</code> 在终端可用。视频拆分、改帧率、音频拼接、媒体转换都依赖它；启动器里的视频 Web 工具（拆分 / 批量改帧率）在 PATH 找不到时会自动回退到 <code>imageio-ffmpeg</code> 自带的 ffmpeg 二进制。</p>
 <p><strong>Q：启动器里 <code>WEB</code> 卡片和 <code>GUI</code> / <code>CLI</code> 卡片有什么区别？</strong>
-<code>WEB</code> 卡片是无状态、跑一次就完事的纯脚本工具：点击 <strong>打开</strong> 在<strong>同一标签页</strong>进入 <code>/t/&lt;id&gt;</code> 工具页，任务在启动器后台线程执行，可看进度 / 日志、可取消、可复制结果，点左上角「工具箱」返回。<code>GUI</code> / <code>CLI</code> 是有状态工具，仍在独立窗口 / 独立端口运行，关闭启动器页面不影响它们。运行中的 Web 任务在退出启动器时会被取消，离开工具页前浏览器也会提示确认。</p>
+<code>WEB</code> 卡片分两种：<strong>独立 WebUI</strong>（图片打标器、图片配对工具）点击 <strong>打开</strong> 后拉起自己的本地服务并自动打开浏览器（独立控制台窗口，默认端口 8766 / 8767），关闭启动器页面不影响它们；<strong>无状态 Web 工具</strong>（跑一次就完事的纯脚本）点击 <strong>打开</strong> 在<strong>同一标签页</strong>进入 <code>/t/&lt;id&gt;</code> 工具页，任务在启动器后台线程执行，可看进度 / 日志、可取消、可复制结果，点左上角「工具箱」返回。<code>GUI</code> / <code>CLI</code> 是有状态桌面 / 命令行工具，仍在独立窗口或控制台运行。运行中的内嵌 Web 任务在退出启动器时会被取消，离开工具页前浏览器也会提示确认。</p>
 <p><strong>Q：AI 打标 / 筛选一直失败或返回空？</strong>
 依次检查：<code>api_base_url</code> 是否带 <code>/v1</code>、服务是否已启动并加载视觉模型、<code>model_name</code> 与服务端一致、<code>api_key</code> 是否需要（本地服务常填 <code>ollama</code> / <code>EMPTY</code>）。配置页有"测试连接"可先验证。</p>
 <p><strong>Q：中文路径读图失败？</strong>

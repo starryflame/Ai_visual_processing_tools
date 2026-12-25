@@ -118,11 +118,11 @@ TOOLS_CONFIG = {
     ],
     "配对工具": [
         {
-            "name": "图片配对工具",
+            "name": "图片配对工具 (WebUI)",
             "path": "tools/pairing/image_pairing/main.py",
-            "desc": "双面板图片浏览、AI视觉模型自动配对人物、配对预览拼接图、批量导出",
+            "desc": "浏览器 WebUI：双面板浏览、手动 / 自动配对、原图对比模式、手动裁剪区域、批量导出与预览拼接",
             "icon": "🔗", "icon_color": "#8E24AA",
-            "ui": "gui"
+            "ui": "web"
         },
         {
             "name": "相似度配对工具",
