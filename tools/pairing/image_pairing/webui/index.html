@@ -191,7 +191,7 @@
             <div class="stage-inner">
               <img id="left-img" class="stage-img" alt="" draggable="false" hidden>
             </div>
-            <div class="stage-hint" id="left-hint">点击上方文件夹按钮选择目录<br><span>也可把文件夹路径文字拖到这里</span></div>
+            <div class="stage-hint" id="left-hint">点击上方文件夹按钮选择目录<br><span>也可把文件夹或文件夹路径文字拖到这里</span></div>
             <div class="stage-loading" id="left-loading" hidden><span class="spinner"></span></div>
           </div>
           <footer class="stage-foot">
@@ -224,7 +224,7 @@
             <div class="stage-inner">
               <img id="right-img" class="stage-img" alt="" draggable="false" hidden>
             </div>
-            <div class="stage-hint" id="right-hint">点击上方文件夹按钮选择目录<br><span>也可把文件夹路径文字拖到这里</span></div>
+            <div class="stage-hint" id="right-hint">点击上方文件夹按钮选择目录<br><span>也可把文件夹或文件夹路径文字拖到这里</span></div>
             <div class="stage-loading" id="right-loading" hidden><span class="spinner"></span></div>
           </div>
           <footer class="stage-foot">
@@ -502,6 +502,9 @@
       <p class="hint" id="path-hint"></p>
     </div>
     <footer class="modal-foot">
+      <button class="btn secondary" id="btn-path-browse" type="button" hidden>
+        <svg class="ic sm"><use href="#i-folder"/></svg><span>浏览…</span>
+      </button>
       <button class="btn ghost" type="button" data-close>取消</button>
       <button class="btn primary" id="btn-path-ok" type="button">确定</button>
     </footer>
@@ -532,6 +535,15 @@
     <footer class="modal-foot">
       <button class="btn primary" type="button" data-close>知道了</button>
     </footer>
+  </div>
+</div>
+
+<!-- ======================= 拖入文件夹遮罩（仅视觉提示，不拦截拖放事件） ======================= -->
+<div class="drop-overlay" id="drop-overlay" hidden>
+  <div class="drop-card">
+    <span class="drop-icon"><svg class="ic"><use href="#i-folder"/></svg></span>
+    <h2 id="drop-title">松开以打开文件夹</h2>
+    <p id="drop-sub">拖到左侧预览 → 左栏 · 右侧预览 → 右栏 · 其他位置 → 自动识别 start/end 与 control / target</p>
   </div>
 </div>
 

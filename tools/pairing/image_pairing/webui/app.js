@@ -179,13 +179,16 @@
     if (r) r(result);
   }
 
-  // 手动输入路径
+  // 手动输入路径（opts.browse：在对话框左下角显示「浏览…」按钮，值为 'export' / 'left' / 'right' / 'auto'）
   let pathResolver = null;
+  let pathBrowse = null;
   function promptPath(opts) {
     return new Promise((resolve) => {
       pathResolver = resolve;
+      pathBrowse = opts.browse || null;
       $('#path-title').textContent = opts.title || '输入文件夹路径';
       $('#path-hint').textContent = opts.hint || '';
+      $('#btn-path-browse').hidden = !pathBrowse;
       const input = $('#path-input');
       input.value = opts.value || '';
       input.placeholder = opts.placeholder || '例如 D:\\dataset\\control';
@@ -196,10 +199,29 @@
   function settlePath(value) {
     const el = $('#modal-path');
     if (el.hidden) return;
+    pathBrowse = null;
+    $('#btn-path-browse').hidden = true;
     closeModal('modal-path');
     const r = pathResolver;
     pathResolver = null;
     if (r) r(value);
+  }
+
+  async function onPathBrowseClick() {
+    const target = pathBrowse;
+    if (!target) return;
+    const btn = $('#btn-path-browse');
+    if (btn.disabled) return;
+    btn.disabled = true;
+    try {
+      const title = target === 'export' ? '选择导出文件夹'
+        : target === 'left' ? '选择左侧面板文件夹'
+        : target === 'right' ? '选择右侧面板文件夹' : '选择文件夹';
+      const res = await api('/api/dialog/pick', { mode: 'dir', title: title });
+      if (res.cancelled || !res.path) return;
+      settlePath(res.path);
+    } catch (err) { toast('error', err.message); }
+    finally { btn.disabled = false; }
   }
 
   function requestCloseModal(id) {
@@ -697,6 +719,7 @@
       hint: '可留空清除；导出时会自动创建不存在的目录',
       value: (S && S.exportFolder) || '',
       placeholder: '例如 D:\\dataset\\pairs',
+      browse: 'export',
     });
     if (val === null) return;
     const trimmed = val.trim();
@@ -723,6 +746,7 @@
       hint: '会自动识别 start/end 文件夹，以及含 control / target 子目录的文件夹',
       value: cur,
       placeholder: '例如 D:\\dataset\\control',
+      browse: side,
     });
     if (val === null) return;
     const trimmed = val.trim();
@@ -1477,20 +1501,192 @@
       stage.addEventListener('pointerup', (e) => onStagePointerUp(side, e));
       stage.addEventListener('pointercancel', (e) => onStagePointerUp(side, e));
       stage.addEventListener('dblclick', () => resetTransform(side));
-
-      // 支持把文件夹路径文字拖到预览区打开（浏览器无法读取拖入文件夹的真实路径）
-      stage.addEventListener('dragover', (e) => { e.preventDefault(); });
-      stage.addEventListener('drop', (e) => {
-        e.preventDefault();
-        let text = (e.dataTransfer.getData('text/uri-list') || e.dataTransfer.getData('text/plain') || '').trim();
-        if (!text) return;
-        let p = text.split(/\r?\n/)[0].trim();
-        if (p.indexOf('file://') === 0) {
-          try { p = decodeURIComponent(p.replace(/^file:\/\/\/?/, '')); } catch (_) { /* 保留原文 */ }
-        }
-        if (p) openFolder(side, p, true);
-      });
     });
+  }
+
+  // ------------------------------------------------------------------ //
+  // 全局拖放：把文件夹 / 文件夹路径文字拖进窗口打开到面板
+  // 浏览器安全限制：从资源管理器拖入的文件夹只暴露名称（webkitGetAsEntry），
+  // 拿不到磁盘绝对路径，因此这种情况会弹出路径对话框（带「浏览…」原生选择）让用户补全。
+  // ------------------------------------------------------------------ //
+  const DROP = { side: '' };
+
+  function dropTypesOf(e) {
+    const dt = e.dataTransfer;
+    if (!dt) return [];
+    try { return Array.from(dt.types || []); } catch (_) { return []; }
+  }
+  function dropKind(types) {
+    return {
+      files: types.indexOf('Files') !== -1,
+      uri: types.indexOf('text/uri-list') !== -1,
+      plain: types.indexOf('text/plain') !== -1,
+    };
+  }
+  function isTextInput(el) {
+    if (!el || !el.tagName) return false;
+    const tag = el.tagName;
+    return tag === 'INPUT' || tag === 'TEXTAREA' || el.isContentEditable === true;
+  }
+  function dropTargetSide(e) {
+    const el = e.target && e.target.closest ? e.target : null;
+    if (el && el.closest('#panel-left')) return 'left';
+    if (el && el.closest('#panel-right')) return 'right';
+    return 'auto';
+  }
+  function dropSideLabel(side) { return side === 'left' ? '左栏' : side === 'right' ? '右栏' : '自动识别'; }
+
+  function showDropOverlay(side) {
+    const ov = $('#drop-overlay');
+    if (!ov) return;
+    if (!ov.hidden && DROP.side === side) return;
+    DROP.side = side;
+    const named = side === 'left' || side === 'right';
+    $('#drop-title').textContent = named ? '松开以加载到' + dropSideLabel(side) : '松开以打开文件夹';
+    $('#drop-sub').textContent = named
+      ? '自动识别 start/end 文件夹与 control / target 结构 · 拖到另一侧预览区可指定加载到另一栏'
+      : '拖到左侧预览 → 左栏 · 右侧预览 → 右栏 · 其他位置 → 自动识别 start/end 与 control / target';
+    ov.hidden = false;
+    $('#panel-left').classList.toggle('is-drop-target', side === 'left');
+    $('#panel-right').classList.toggle('is-drop-target', side === 'right');
+  }
+  function hideDropOverlay() {
+    DROP.side = '';
+    const ov = $('#drop-overlay');
+    if (ov) ov.hidden = true;
+    ['panel-left', 'panel-right'].forEach((id) => { const el = $('#' + id); if (el) el.classList.remove('is-drop-target'); });
+  }
+
+  // 从拖放文本里解析出本地绝对路径（支持普通路径、带引号路径、file:/// URL、多行）
+  function parseDroppedPaths(raw) {
+    const out = [];
+    String(raw || '').split(/\r?\n/).forEach((line) => {
+      let s = line.trim();
+      if (!s || s.charAt(0) === '#') return;
+      if (s.length > 1 && s.charAt(0) === '"' && s.charAt(s.length - 1) === '"') s = s.slice(1, -1).trim();
+      if (!s) return;
+      if (/^file:\/\//i.test(s)) {
+        try {
+          const u = new URL(s);
+          let p = decodeURIComponent(u.pathname || '');
+          const host = u.hostname && u.hostname !== 'localhost' ? u.hostname : '';
+          if (host) s = '\\\\' + host + p.replace(/\//g, '\\');
+          else { if (/^\/[A-Za-z]:/.test(p)) p = p.slice(1); s = p.replace(/\//g, '\\'); }
+        } catch (_) {
+          s = decodeURIComponent(s.replace(/^file:\/\/(localhost)?\/?/i, ''));
+          if (/^[A-Za-z]:/.test(s)) s = s.replace(/\//g, '\\');
+        }
+      }
+      if (/^[A-Za-z]:[\\/]/.test(s) || /^\\\\[^\\]+\\[^\\]+/.test(s)) out.push(s);
+    });
+    return out;
+  }
+
+  function handleWindowDrop(e) {
+    const dt = e.dataTransfer;
+    const side = dropTargetSide(e);
+    hideDropOverlay();
+    if (!dt) return;
+    let raw = '';
+    for (const mime of ['text/uri-list', 'text/plain']) {
+      try { raw = dt.getData(mime) || ''; } catch (_) { raw = ''; }
+      if (raw.trim()) break;
+    }
+    const paths = parseDroppedPaths(raw);
+
+    // 路径输入框已打开：把拖入的路径直接填进输入框，而不是再弹一个对话框
+    const openMask = MODAL_IDS.map((id) => $('#' + id)).find((el) => el && !el.hidden);
+    if (openMask && openMask.id === 'modal-path') {
+      const input = $('#path-input');
+      if (paths.length) {
+        input.value = paths[0];
+        input.focus(); input.select();
+        setStatus('已填入拖入的路径：' + paths[0]);
+      } else {
+        toast('warn', '浏览器拿不到拖入文件夹的完整路径，请点「浏览…」选择或手动粘贴路径');
+        input.focus();
+      }
+      return;
+    }
+    if (openMask) { toast('info', '请先关闭当前对话框，再拖入文件夹'); return; }
+
+    if (paths.length) {
+      if (paths.length > 1) toast('info', '一次拖入了 ' + paths.length + ' 个路径，只打开第一个：' + baseName(paths[0]));
+      setStatus('正在打开：' + paths[0]);
+      openFolder(side, paths[0], true);
+      return;
+    }
+    // 从资源管理器拖入的文件 / 文件夹：只能拿到名字
+    let entries = [];
+    try {
+      for (const it of Array.from(dt.items || [])) {
+        if (it.kind !== 'file') continue;
+        const en = it.webkitGetAsEntry ? it.webkitGetAsEntry() : null;
+        if (en) entries.push({ name: en.name, isDir: !!en.isDirectory });
+      }
+    } catch (_) { entries = []; }
+    let names = entries.map((x) => x.name);
+    if (!names.length) {
+      try { names = Array.from(dt.files || []).map((f) => f.name); } catch (_) { names = []; }
+    }
+    if (names.length) {
+      const dirs = entries.filter((x) => x.isDir).map((x) => x.name);
+      const kindText = dirs.length ? '文件夹' : '文件';
+      const label = kindText + '「' + names[0] + '」' + (names.length > 1 ? ' 等 ' + names.length + ' 个' : '');
+      toast('warn', '浏览器拿不到拖入' + kindText + '的完整路径，请在弹窗里补全或用「浏览…」选择');
+      const hint = '浏览器出于安全限制不会把拖入内容的完整路径交给网页，这里只拿到了' + label + '。\n请点左下角「浏览…」直接选择该文件夹；或在输入框粘贴完整路径后回车。';
+      promptPath({
+        title: '补全' + (side === 'left' || side === 'right' ? dropSideLabel(side) + '面板' : '') + '文件夹路径',
+        hint: hint,
+        value: '',
+        placeholder: '例如 D:\\dataset\\' + (names[0] || 'se'),
+        browse: side,
+      }).then((val) => {
+        if (val === null) return;
+        const trimmed = val.trim();
+        if (!trimmed) return;
+        setStatus('正在打开：' + trimmed);
+        openFolder(side, trimmed, true);
+      });
+      return;
+    }
+    if (raw.trim()) toast('warn', '没有识别到有效的文件夹路径：请把文件夹的路径文字（如 D:\\dataset\\se）拖进来，或点面板上的文件夹按钮选择');
+  }
+
+  function bindDropZone() {
+    window.addEventListener('dragenter', (e) => {
+      const types = dropTypesOf(e);
+      if (!types.length) return;
+      const k = dropKind(types);
+      if (!k.files && !k.uri && !k.plain) return;
+      if (!k.files && !k.uri && isTextInput(e.target)) return; // 输入框内的文字拖放交给浏览器
+      e.preventDefault();
+      if (k.files || k.uri) showDropOverlay(dropTargetSide(e));
+    });
+    window.addEventListener('dragover', (e) => {
+      const types = dropTypesOf(e);
+      if (!types.length) return;
+      const k = dropKind(types);
+      if (!k.files && !k.uri && !k.plain) return;
+      if (!k.files && !k.uri && isTextInput(e.target)) return;
+      e.preventDefault();
+      try { e.dataTransfer.dropEffect = 'copy'; } catch (_) { /* ignore */ }
+      if (k.files || k.uri) showDropOverlay(dropTargetSide(e));
+    });
+    window.addEventListener('dragleave', (e) => {
+      if (!e.relatedTarget) hideDropOverlay();
+    });
+    window.addEventListener('drop', (e) => {
+      const types = dropTypesOf(e);
+      const k = dropKind(types);
+      hideDropOverlay();
+      if (!k.files && !k.uri && !k.plain) return;
+      if (!k.files && !k.uri && isTextInput(e.target)) return; // 允许把路径文字拖进输入框
+      e.preventDefault();
+      handleWindowDrop(e);
+    });
+    window.addEventListener('dragend', hideDropOverlay);
+    window.addEventListener('blur', hideDropOverlay);
   }
 
   function bindLists() {
@@ -1533,6 +1729,7 @@
     $('#confirm-cancel').addEventListener('click', () => settleConfirm(false));
 
     $('#btn-path-ok').addEventListener('click', () => settlePath($('#path-input').value));
+    $('#btn-path-browse').addEventListener('click', onPathBrowseClick);
     $('#path-input').addEventListener('keydown', (e) => {
       if (e.key === 'Enter') { e.preventDefault(); settlePath($('#path-input').value); }
       else if (e.key === 'Escape') { e.preventDefault(); settlePath(null); }
@@ -1663,6 +1860,7 @@
     bindTopbar();
     bindActionbar();
     bindPanels();
+    bindDropZone();
     bindLists();
     bindCompare();
     bindModals();
