@@ -1,0 +1,129 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F2EFE9">
+<title>AI 视觉处理工具集 · 启动器</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<!-- ======================= SVG icon sprite ======================= -->
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.8"/><path d="M20.5 20.5l-4.3-4.3"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.6 8.6 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v7.8"/><path d="M7.1 6.6a7.6 7.6 0 1 0 9.8 0"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 4.8v14.4L19.5 12z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.6l4.5 4.5L19 7.4"/></symbol>
+  <symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 3.8 21.3 20H2.7z"/><path d="M12 9.5v4.8"/><circle cx="12" cy="17.1" r=".9" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.8"/><path d="M12 11v5.5"/><circle cx="12" cy="7.8" r=".9" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.8"/><path d="M12 7.4V12l3.2 1.9"/></symbol>
+</svg>
+
+<div class="app" id="app">
+
+  <!-- ======================= Top bar ======================= -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="currentColor"/><rect x="8.5" y="8.5" width="8" height="8" rx="2.2" fill="#fff" opacity=".95"/><rect x="19.5" y="8.5" width="8" height="8" rx="2.2" fill="#fff" opacity=".6"/><rect x="8.5" y="19.5" width="8" height="8" rx="2.2" fill="#fff" opacity=".6"/><rect x="19.5" y="19.5" width="8" height="8" rx="2.2" fill="#fff" opacity=".95"/></svg>
+      </span>
+      <div class="brand-text">
+        <h1>AI 视觉处理工具集</h1>
+        <p>VISUAL TOOLKIT LAUNCHER</p>
+      </div>
+    </div>
+
+    <div class="search-box" role="search">
+      <svg class="ic"><use href="#i-search"/></svg>
+      <input id="search-input" type="text" placeholder="搜索工具、描述或分类…" autocomplete="off" spellcheck="false" aria-label="搜索工具">
+      <kbd>/</kbd>
+      <button class="search-clear" id="search-clear" type="button" hidden aria-label="清空搜索"><svg class="ic sm"><use href="#i-x"/></svg></button>
+    </div>
+
+    <div class="top-actions">
+      <span class="stat-chip" id="stat-chip" title="工具总数"></span>
+      <button class="icon-btn" id="btn-theme" type="button" title="切换浅色主题" aria-label="切换主题">
+        <svg class="ic"><use id="theme-icon" href="#i-moon"/></svg>
+      </button>
+      <button class="icon-btn quit-btn" id="btn-quit" type="button" title="退出启动器（停止本地服务）" aria-label="退出启动器">
+        <svg class="ic"><use href="#i-power"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ======================= Workspace ======================= -->
+  <div class="workspace">
+
+    <!-- 分类侧栏 -->
+    <aside class="sidebar" aria-label="工具分类">
+      <div class="side-label">分类</div>
+      <nav class="cat-nav" id="cat-nav"></nav>
+      <div class="side-foot">
+        <div class="side-foot-title"><svg class="ic xs"><use href="#i-info"/></svg>说明</div>
+        <p>卡片按启动次数排序，常用的工具会自动靠前。点击 <b>启动</b> 后工具在独立窗口运行，关闭本页不影响已启动的工具。</p>
+      </div>
+    </aside>
+
+    <!-- 主区 -->
+    <main class="main" id="main">
+      <div class="main-inner">
+        <div class="main-head">
+          <div>
+            <h2 id="view-title">全部工具</h2>
+            <p id="view-sub">加载中…</p>
+          </div>
+        </div>
+        <div id="sections"></div>
+
+        <div class="empty" id="empty" hidden>
+          <span class="empty-icon"><svg class="ic"><use href="#i-search"/></svg></span>
+          <h3>没有找到匹配的工具</h3>
+          <p>换个关键词试试，或清空搜索查看全部工具。</p>
+          <button class="btn ghost" id="btn-empty-clear" type="button">清空搜索</button>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <!-- ======================= Status bar ======================= -->
+  <footer class="statusbar">
+    <span class="status-left" id="status-text"></span>
+    <span class="status-right" id="status-root" title="项目根目录"></span>
+  </footer>
+</div>
+
+<!-- ======================= Toast ======================= -->
+<div class="toast-wrap" id="toast-wrap" aria-live="polite"></div>
+
+<!-- ======================= 退出确认 ======================= -->
+<div class="modal-mask" id="quit-modal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="quit-title">
+    <span class="modal-icon"><svg class="ic"><use href="#i-power"/></svg></span>
+    <h3 id="quit-title">退出启动器？</h3>
+    <p>将停止本地服务并关闭本页面。已经启动的工具不受影响，会继续运行。</p>
+    <div class="modal-actions">
+      <button class="btn ghost" id="quit-cancel" type="button">取消</button>
+      <button class="btn danger" id="quit-confirm" type="button">退出程序</button>
+    </div>
+  </div>
+</div>
+
+<!-- ======================= 已退出页 ======================= -->
+<div class="quit-screen" id="quit-screen" hidden>
+  <span class="quit-mark" aria-hidden="true">
+    <svg viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="currentColor"/><rect x="8.5" y="8.5" width="8" height="8" rx="2.2" fill="#fff" opacity=".95"/><rect x="19.5" y="8.5" width="8" height="8" rx="2.2" fill="#fff" opacity=".6"/><rect x="8.5" y="19.5" width="8" height="8" rx="2.2" fill="#fff" opacity=".6"/><rect x="19.5" y="19.5" width="8" height="8" rx="2.2" fill="#fff" opacity=".95"/></svg>
+  </span>
+  <h2>启动器已退出</h2>
+  <p>本地服务已停止，可以关闭此页面。<br>需要时重新双击「启动工具集.bat」即可再次打开。</p>
+</div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

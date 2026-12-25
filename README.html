@@ -141,6 +141,7 @@ pip install -r requirements.txt    # 不使用 uv 时
 python toolkit_launcher.py
 </code></pre>
 <p>批处理会先检查 <code>.venv\Scripts\python.exe</code> 是否存在，缺失时提示先执行 <code>uv sync</code>。</p>
+<p>启动器本身也是网页应用：启动后在默认浏览器打开 <code>http://127.0.0.1:8770/</code>（可用 <code>--port</code> 指定端口，<code>--no-browser</code> 不自动开浏览器）。</p>
 <h3 id="ai-功能依赖">AI 功能依赖</h3>
 <p>打标、AI 图片筛选通过 <strong>OpenAI 兼容接口</strong> 调用视觉语言模型，支持 LM Studio / Ollama / vLLM / DeepSeek / SiliconCloud 等。需在对应工具的 <code>config.ini</code> 中填写 <code>api_base_url</code>、<code>api_key</code>、<code>model_name</code>，例如：</p>
 <pre><code class="language-ini">api_base_url = http://127.0.0.1:1234/v1   # 注意多数服务需要 /v1 后缀
@@ -150,7 +151,7 @@ model_name = qwen/qwen3.5-27b
 <p>未配置 AI 服务时，标注、筛选、配对等工具的<strong>手动功能仍可正常使用</strong>。</p>
 <hr />
 <h2 id="统一启动器">统一启动器</h2>
-<p><code>toolkit_launcher.py</code> — Tkinter 桌面启动器，把全部工具按用途分成 9 个分类，以卡片形式展示。</p>
+<p><code>toolkit_launcher.py</code> — 浏览器 WebUI 启动器（Flask + 原生 JS，与图片打标器、漫转写实控制台同款暖纸色界面），把全部工具按用途分成 9 个分类，以卡片形式展示。启动后在默认浏览器打开 <code>http://127.0.0.1:8770/</code>，按 <code>Ctrl+C</code> 或网页右上角 ⏻ 退出。</p>
 <table>
 <thead>
 <tr>
@@ -160,12 +161,16 @@ model_name = qwen/qwen3.5-27b
 </thead>
 <tbody>
 <tr>
+<td>界面</td>
+<td>暖纸色 / 深色双主题（右上角切换），左侧分类导航 + 卡片网格，窄屏自适应</td>
+</tr>
+<tr>
 <td>卡片布局</td>
-<td>彩色图标 + 名称 + 描述 + 启动按钮，3 列自适应、可滚动，悬停高亮</td>
+<td>彩色图标 + 名称 + 描述 + 类型徽章 + 启动按钮，悬停上浮高亮，文件缺失的卡片自动置灰</td>
 </tr>
 <tr>
 <td>搜索</td>
-<td>顶部搜索框按工具名、描述、分类实时过滤</td>
+<td>顶部搜索框（按 <code>/</code> 聚焦）按工具名、描述、分类实时过滤</td>
 </tr>
 <tr>
 <td>使用频次排序</td>
@@ -173,11 +178,11 @@ model_name = qwen/qwen3.5-27b
 </tr>
 <tr>
 <td>类型徽章</td>
-<td><code>GUI</code> / <code>脚本</code> 标识，一眼区分图形界面与命令行工具</td>
+<td><code>WEB</code> / <code>GUI</code> / <code>CLI</code> 标识，一眼区分网页应用、图形界面与命令行工具</td>
 </tr>
 <tr>
 <td>独立进程启动</td>
-<td><code>subprocess.Popen</code> 拉起，GUI 工具用 <code>CREATE_NO_WINDOW</code>、CLI 工具用 <code>CREATE_NEW_CONSOLE</code>，<strong>关闭启动器不会连带结束已启动的工具</strong></td>
+<td><code>subprocess.Popen</code> 拉起，GUI 工具用 <code>CREATE_NO_WINDOW</code>、CLI / 网页应用用 <code>CREATE_NEW_CONSOLE</code>，<strong>关闭启动器页面不会连带结束已启动的工具</strong></td>
 </tr>
 <tr>
 <td>路径自适应</td>
@@ -187,9 +192,13 @@ model_name = qwen/qwen3.5-27b
 <td>网页类工具</td>
 <td>路径以 <code>.html</code> 结尾时直接用默认浏览器打开</td>
 </tr>
+<tr>
+<td>退出</td>
+<td>网页右上角 ⏻ 二次确认后停止本地服务；或在控制台窗口按 <code>Ctrl+C</code> / 关闭窗口</td>
+</tr>
 </tbody>
 </table>
-<p>状态栏实时显示工具总数、GUI 数量、脚本数量，搜索时追加当前可见数量。</p>
+<p>状态栏实时显示工具总数、GUI / 网页应用 / 命令行数量，搜索时追加当前可见数量。<code>launcher/</code> 目录下是 Flask 服务（<code>server.py</code>）、工具清单（<code>config.py</code>）与前端（<code>webui/</code>）。</p>
 <hr />
 <h2 id="工具总览">工具总览</h2>
 <p><strong>共 28 个工具：13 个桌面 GUI + 2 个网页应用 + 13 个命令行脚本。</strong></p>
@@ -985,7 +994,10 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
 <hr />
 <h2 id="项目结构">项目结构</h2>
 <pre><code>Ai_visual_processing_tools/
-├── toolkit_launcher.py                 # 统一启动器（9 分类 / 28 工具）
+├── toolkit_launcher.py                 # 统一启动器 WebUI 入口（9 分类 / 28 工具）
+├── launcher/                           # 统一启动器（WebUI：Flask + 原生 JS）
+│   ├── server.py  config.py            # Flask 服务与启动 API / 工具清单与路径
+│   └── webui/                          # 单页前端 index.html / style.css / app.js / theme.js
 ├── 启动工具集.bat                       # Windows 一键启动
 ├── pyproject.toml / uv.lock            # uv 依赖定义
 ├── requirements.txt                    # pip 依赖清单（与 pyproject 保持一致）
@@ -1052,7 +1064,7 @@ python control_pool_migrate.py --pool &quot;D:\img_pool&quot; &quot;J:\save&quot
 <tbody>
 <tr>
 <td><strong>GUI</strong></td>
-<td>PyQt5（标签预览、手动过滤、缩放、文件夹批处理）、Tkinter（视频打标、配对、AI 筛选、媒体转换、音频拼接、PDF、ComfyUI 放大）、Web（图片打标器 Flask + 原生 JS、批量裁剪网页版、ComfyUI 控制台 FastAPI + 原生 JS）</td>
+<td>PyQt5（标签预览、手动过滤、缩放、文件夹批处理）、Tkinter（视频打标、配对、AI 筛选、媒体转换、音频拼接、PDF、ComfyUI 放大）、Web（图片打标器 Flask + 原生 JS、统一启动器 Flask + 原生 JS、批量裁剪网页版、ComfyUI 控制台 FastAPI + 原生 JS）</td>
 </tr>
 <tr>
 <td><strong>AI</strong></td>

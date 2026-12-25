@@ -66,6 +66,8 @@ python toolkit_launcher.py
 
 批处理会先检查 `.venv\Scripts\python.exe` 是否存在，缺失时提示先执行 `uv sync`。
 
+启动器本身也是网页应用：启动后在默认浏览器打开 `http://127.0.0.1:8770/`（可用 `--port` 指定端口，`--no-browser` 不自动开浏览器）。
+
 ### AI 功能依赖
 
 打标、AI 图片筛选通过 **OpenAI 兼容接口** 调用视觉语言模型，支持 LM Studio / Ollama / vLLM / DeepSeek / SiliconCloud 等。需在对应工具的 `config.ini` 中填写 `api_base_url`、`api_key`、`model_name`，例如：
@@ -82,19 +84,21 @@ model_name = qwen/qwen3.5-27b
 
 ## 统一启动器
 
-`toolkit_launcher.py` — Tkinter 桌面启动器，把全部工具按用途分成 9 个分类，以卡片形式展示。
+`toolkit_launcher.py` — 浏览器 WebUI 启动器（Flask + 原生 JS，与图片打标器、漫转写实控制台同款暖纸色界面），把全部工具按用途分成 9 个分类，以卡片形式展示。启动后在默认浏览器打开 `http://127.0.0.1:8770/`，按 `Ctrl+C` 或网页右上角 ⏻ 退出。
 
 | 特性 | 说明 |
 |------|------|
-| 卡片布局 | 彩色图标 + 名称 + 描述 + 启动按钮，3 列自适应、可滚动，悬停高亮 |
-| 搜索 | 顶部搜索框按工具名、描述、分类实时过滤 |
+| 界面 | 暖纸色 / 深色双主题（右上角切换），左侧分类导航 + 卡片网格，窄屏自适应 |
+| 卡片布局 | 彩色图标 + 名称 + 描述 + 类型徽章 + 启动按钮，悬停上浮高亮，文件缺失的卡片自动置灰 |
+| 搜索 | 顶部搜索框（按 `/` 聚焦）按工具名、描述、分类实时过滤 |
 | 使用频次排序 | 记录每个工具的启动次数（`launcher_usage.json`），常用的分类与卡片自动靠前 |
-| 类型徽章 | `GUI` / `脚本` 标识，一眼区分图形界面与命令行工具 |
-| 独立进程启动 | `subprocess.Popen` 拉起，GUI 工具用 `CREATE_NO_WINDOW`、CLI 工具用 `CREATE_NEW_CONSOLE`，**关闭启动器不会连带结束已启动的工具** |
+| 类型徽章 | `WEB` / `GUI` / `CLI` 标识，一眼区分网页应用、图形界面与命令行工具 |
+| 独立进程启动 | `subprocess.Popen` 拉起，GUI 工具用 `CREATE_NO_WINDOW`、CLI / 网页应用用 `CREATE_NEW_CONSOLE`，**关闭启动器页面不会连带结束已启动的工具** |
 | 路径自适应 | 所有路径基于项目根目录解析，换盘符/换机器无需改代码 |
 | 网页类工具 | 路径以 `.html` 结尾时直接用默认浏览器打开 |
+| 退出 | 网页右上角 ⏻ 二次确认后停止本地服务；或在控制台窗口按 `Ctrl+C` / 关闭窗口 |
 
-状态栏实时显示工具总数、GUI 数量、脚本数量，搜索时追加当前可见数量。
+状态栏实时显示工具总数、GUI / 网页应用 / 命令行数量，搜索时追加当前可见数量。`launcher/` 目录下是 Flask 服务（`server.py`）、工具清单（`config.py`）与前端（`webui/`）。
 
 ---
 
@@ -536,7 +540,10 @@ python batch_anime2real_viewer.py --port 8765 --comfy 127.0.0.1:8188
 
 ```
 Ai_visual_processing_tools/
-├── toolkit_launcher.py                 # 统一启动器（9 分类 / 28 工具）
+├── toolkit_launcher.py                 # 统一启动器 WebUI 入口（9 分类 / 28 工具）
+├── launcher/                           # 统一启动器（WebUI：Flask + 原生 JS）
+│   ├── server.py  config.py            # Flask 服务与启动 API / 工具清单与路径
+│   └── webui/                          # 单页前端 index.html / style.css / app.js / theme.js
 ├── 启动工具集.bat                       # Windows 一键启动
 ├── pyproject.toml / uv.lock            # uv 依赖定义
 ├── requirements.txt                    # pip 依赖清单（与 pyproject 保持一致）
@@ -598,7 +605,7 @@ Ai_visual_processing_tools/
 
 | 类别 | 技术 |
 |------|------|
-| **GUI** | PyQt5（标签预览、手动过滤、缩放、文件夹批处理）、Tkinter（视频打标、配对、AI 筛选、媒体转换、音频拼接、PDF、ComfyUI 放大）、Web（图片打标器 Flask + 原生 JS、批量裁剪网页版、ComfyUI 控制台 FastAPI + 原生 JS） |
+| **GUI** | PyQt5（标签预览、手动过滤、缩放、文件夹批处理）、Tkinter（视频打标、配对、AI 筛选、媒体转换、音频拼接、PDF、ComfyUI 放大）、Web（图片打标器 Flask + 原生 JS、统一启动器 Flask + 原生 JS、批量裁剪网页版、ComfyUI 控制台 FastAPI + 原生 JS） |
 | **AI** | OpenAI Python SDK（兼容 LM Studio / Ollama / vLLM / DeepSeek / SiliconCloud），视觉语言模型，base64 图片输入 |
 | **图像** | Pillow（格式转换、缩放、裁剪、动画 WebP、dHash/pHash）、OpenCV（帧读写、BGR↔RGB、视频封面）、QImage/QPixmap 渲染 |
 | **视频/音频** | OpenCV 帧处理 + ffmpeg / ffprobe（切割、改帧率、concat、音视频转换） |
