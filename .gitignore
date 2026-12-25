@@ -51,3 +51,11 @@ tools/comfyui/viewer_state.json
 
 # 本地工作记录（含本机路径，不入库）
 .workbuddy/
+
+# 图片打标器 WebUI 运行期数据（预设组、上次打开的文件夹）
+tools/tagging/image_tagger/code/presets.json
+tools/tagging/image_tagger/code/workspace_state.json
+
+# 旧版备份与本地画布工程文件（不入库）
+tools/comfyui/backups/
+*.miora

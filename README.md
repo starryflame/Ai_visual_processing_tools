@@ -100,11 +100,11 @@ model_name = qwen/qwen3.5-27b
 
 ## 工具总览
 
-**共 28 个工具：15 个 GUI 界面 + 13 个命令行脚本。**
+**共 28 个工具：13 个桌面 GUI + 2 个网页应用 + 13 个命令行脚本。**
 
 | 分类 | 工具 | 类型 | 入口 |
 |------|------|:----:|------|
-| 打标 / 标签 | 图片打标器 | GUI | `tools/tagging/image_tagger/main.py` |
+| 打标 / 标签 | 图片打标器（WebUI） | 网页 | `tools/tagging/image_tagger/main.py` |
 | | 视频打标器 | GUI | `tools/tagging/video_tagger/code/video_tagger.py` |
 | | 标签预览管理器 | GUI | `tools/tagging/label_manager/pic_video_label_manager.py` |
 | | 词频统计工具 | GUI | `tools/tagging/word_frequency/词频统计.py` |
@@ -141,22 +141,32 @@ model_name = qwen/qwen3.5-27b
 
 ### 图片打标器
 
-`tools/tagging/image_tagger/main.py` · PyQt5
+`tools/tagging/image_tagger/main.py` · 网页版（Flask + 原生 JS，浏览器内操作）
 
-缩略图网格浏览 + 标签增删改 + AI 提示词生成的专业图片标注工具。
+启动后在本机起一个轻量服务并自动打开浏览器（默认 `http://127.0.0.1:8766/`，端口被占用自动顺延；`--port / --host / --no-browser` 可调）。图片与同名 `.txt` 始终留在原目录，不做格式转换，标签只写同名 `.txt`。
 
 | 模块 | 职责 |
 |------|------|
-| `tagger_ui.py` | 主窗口，3 个 Tab（主界面 / 词频统计 / 模型配置），3 面板 Splitter，明暗主题切换 |
-| `image_processor.py` | 缩略图缓存（"未打标"叠加层）、`ThreadPoolExecutor(max_workers=24)`、watchdog 目录监控、JPG→PNG 自动转换 |
-| `styles.py` | 按钮样式与 `LIGHT_THEME` / `DARK_THEME` QSS |
-| `code/ai_caption_generator.py` | AI 生成提示词：OpenAI 兼容接口，失败重试、过滤词检查、长度校验、base64 编码（长边 ≤1024） |
-| `code/settings_ui.py` | 模型配置页，预设模型/服务列表、自动探测服务端模型、连接测试 |
-| `code/tag_management.py` | 逗号/分号拆分标签，批量添加 / 移动 / 删除 / 修改 |
-| `code/file_operations.py` | 导入/追加导入（重名自动处理）、导出重命名（前缀+起始编号+打乱）、删除选中 |
-| `code/statistics.py` · `code/preset_tags.py` · `code/shuffle_files.py` · `code/batch_operations.py` | 标签频率统计、预设标签面板、三阶段安全重命名、全选/清空 |
+| `main.py` | 入口：参数解析、自动选端口、启动 Flask 并打开浏览器 |
+| `server.py` | Flask 服务与 REST API：工作区状态、文件夹浏览/定位、原图与 WebP 缩略图、标签保存与批量操作、预设组、导出/删除/打乱、配置与命名配置、AI 任务 |
+| `core/workspace.py` | 工作区与文件约定：自然排序、标签解析归一化、标签保存与批量增删改、导出重命名（前缀+起始编号+可选打乱）、三阶段安全重命名、外部改动增量 `sync()` |
+| `core/captioner.py` | AI 提示词：OpenAI 兼容接口（长边 ≤1024 的 base64 输入）、`think` 清理、过滤词/过短/过长自动重试最多 10 次、后台线程 `CaptionJob` 与取消 |
+| `core/config_store.py` | 兼容读写 `config.ini`（`[OLLAMA] [PROMPTS] [FILTER_WORDS] [MAX_CAPTION_LENGTH]`）、命名配置、预设组 `presets.json`、会话状态 `workspace_state.json` |
+| `webui/` | 单页前端（无构建）：`index.html` + `style.css`（浅/深主题，图库 / 舞台+标签 dock / 统计与预设三栏）+ `app.js` |
+| `启动打标器.bat` | 优先用项目 `.venv` 启动，找不到时回退到 PATH 里的 `python` |
 
-**配置** `code/config.ini`：`[PROCESSING]`（缩略图高度、采样帧数等）、`[OLLAMA]` / `[VLLM]`（两套 API 配置）、`[PROMPTS]`（提示词模板）、`[FILTER_WORDS]`（触发重生成的词）、`[MAX_CAPTION_LENGTH]`。
+**交互要点**
+
+- **图库**：自然排序卡片（两列 / 紧凑三列）、搜索与已打标筛选、悬停看标签；`Ctrl+单击` 逐个多选、`Shift+单击` 连续范围、`Ctrl+A` 选中当前筛选结果。
+- **舞台**：深色预览区，`←/→` 或两侧箭头切换，点击图片或 `/`（灯箱内 `+ / - / 0`、双击缩放）放大查看。
+- **标签 dock**：chips 点击就地编辑、拖拽重排、× 移除；输入框回车提交，支持一次粘贴多个（逗号/换行分隔），输入时提示图库已有标签（`↑/↓/Enter` 选择）；修改即时更新界面并按序串行保存。
+- **多选批量条**：选中 ≥ 2 张时 dock 切换为批量操作条——统一添加标签、套用预设组、批量 AI 生成、批量删除，`Esc` 取消多选。
+- **统计与预设**：右栏标签统计随范围（当前图片 / 已选 / 全库只读）变化，悬停行可一键补充、置顶、重命名、删除；预设组卡片点击即可整组套用（按「插入到开头 / 末尾」设置决定顺序）。
+- **AI 提示词**：当前图片或已选图片批量反推，显示进度、当前文件、日志与停止；兼容任意 OpenAI 格式的 `/v1` 服务。
+- **整理**：导出为「复制 + 改名」（不改原目录）；打乱文件名采用三阶段临时名重命名，失败自动回滚；删除为二次确认后的磁盘删除。
+- **退出**：顶栏最右侧 ⏻ 按钮二次确认后停止本地服务，网页切换为「已退出」提示页；从启动器 / bat 启动时也会弹出带访问地址的控制台窗口，按 `Ctrl+C` 或直接关闭窗口同样可退出。
+
+**配置与运行期数据**：`code/config.ini` 沿用 `[PROCESSING]`、`[OLLAMA]`（`api_base_url / api_key / model_name / max_tokens / temperature / top_p`）、`[PROMPTS]`、`[FILTER_WORDS]`、`[MAX_CAPTION_LENGTH]`，命名配置以 `named-*` section 存回同一文件；`code/presets.json`（预设组）、`code/workspace_state.json`（上次打开的文件夹与最近记录）、`.cache/image_tagger/thumbs/`（WebP 缩略图缓存，可随时删除）。
 
 ### 视频打标器
 
@@ -430,27 +440,29 @@ python control_pool_migrate.py --pool "D:\img_pool" "J:\save"
 
 ### 批量动漫转写实（网页控制台）
 
-`tools/comfyui/batch_anime2real_viewer.py` · Flask + 原生前端 · 处理核心 `anime2real_core.py` · 前端 `webui/`
+`tools/comfyui/batch_anime2real_viewer.py` · FastAPI + 原生前端 · 处理核心 `anime2real_core.py` · 前端 `webui/`（接口文档 `http://127.0.0.1:8765/docs`）
 
-局域网网页版批处理台：把参数设置、任务控制、半自动确认、对比组浏览全部搬进浏览器，平板/手机连同一 Wi-Fi 即可访问 `http://<本机IP>:8765`。
+局域网网页版批处理台：把参数设置、任务控制、对比组浏览全部搬进浏览器，平板/手机连同一 Wi-Fi 即可访问 `http://<本机IP>:8765`。
 
 | 能力 | 说明 |
 |------|------|
-| 批处理参数 | 输入/输出目录、提示词与预设、全自动/半自动、工作流、LoRA、步数、Checkpoint、缩放、分辨率、起始索引 |
+| 批处理参数 | 输入/输出目录、提示词与预设、工作流、LoRA、步数、Checkpoint、缩放、分辨率、起始索引；**输出文件夹留空**时默认写到 `J:\save\现实\test\<输入文件夹同名>` |
+| 附加文件夹队列 | 输出文件夹下方可附加多组「输入 + 输出」文件夹（支持拖入/浏览/移除，运行中也能随时添加）；输出留空同样默认 `J:\save\现实\test\<输入文件夹同名>`；前一组正常跑完按添加顺序自动接续下一组并把界面当前文件夹同步过去，队列记在状态文件里；**空闲且当前主任务已跑完/无有效输入时，加入后自动开始，不用再手动点开始**；无效项（目录不存在/无图片）会记录并跳过 |
+| 任务说明 | 每组输出目录内自动生成 `task_info.json`：记录本任务启动时间（`started_at`）、输入/输出目录、工作流、LoRA、Checkpoint、提示词、步数/缩放/分辨率、起始索引、图片总数、ComfyUI 地址等；界面里改参数（提示词、模型、步数等自动保存后）会实时同步更新该文件（`updated_at` 变化，`started_at` 不变）；插队重生成不写也不改这个文件 |
 | 运行控制 | 开始 / 暂停 / 继续 / 停止、进度条、实时日志、断点自动保存；ComfyUI 未连接时拒绝启动，运行中断线会中止批次并保留断点 |
 | 进度预测 | 按同分辨率历史均值预测当前图完成时间，对比图上沿显示进度线与剩余秒数 |
-| 半自动模式 | 每张完成弹窗确认：查看结果、改提示词、重生成 / 下一张 / 停止，并预览下一张输入 |
-| 对比浏览 | 实时双图、上一对/下一对、对比组抽屉（缩略图+搜索）、按生成时间/固定顺序切换、浏览位置在自动刷新时保持不动 |
+| 对比浏览 | 实时双图、上一对/下一对、对比组抽屉（缩略图+搜索）、列表始终按生成顺序（旧→新，重生成的排到末尾）、浏览位置在自动刷新时保持不动 |
 | 浏览目标 | 面板右上角在「预览自定义文件夹 ⇄ 回到输出」之间切换：自定义形态填路径、拖入任意目录（也可以直接拖到画面或面板上），扫描其 `control/` 与 `target/`，切图、删除、重生成都作用于它，重生成的图也写回该目录 |
-| 即时预览 | 可选开关：新图出现即覆盖显示在当前画面上，但浏览坐标不动（`↑`/`↓` 仍从原位置切，`↻` 才真正跳最新）；删除对比组不会触发覆盖 |
+| 即时预览 | 可选开关：新图出现即覆盖显示在当前画面上，并把它插在当前预览图之后（`↑`/`↓` 从原位置切时下一张就是新图，`↻` 才真正跳最新）；关闭开关、切换目录或刷新页面后恢复纯生成顺序；删除对比组不会触发覆盖 |
 | 自动播放 | 填一个秒数（1–600，默认 5）点「自动播放」即按列表顺序自动切下一张，再点或 `Esc` 停止；播放期间即时预览暂停、删除屏蔽，全屏与重生成照旧可用，播到最后一对自动停；秒数记在浏览器本地 |
 | 断点续跑 | 起始索引旁「自动定位」按已生成的最后一张之后继续；中断期间删掉的对比组不会被当成没做完的活，缺口数量与索引在提示里报出 |
-| 重生成 | `空格` 重生成当前组（居中确认框，防误触），插队到当前图片之后；同一组不会重复入队 |
+| 重生成 | `空格` 重生成当前组（居中确认框，防误触），插队到当前图片之后；同一组不会重复入队。空闲时点重生成只跑插队重生成，期间仍可照常调批量参数并点「开始处理」把整个批量任务排队，插队重生成（含待执行队列）结束后自动开始批量处理；点「停止」会连同取消排队中的批量任务 |
 | 删除 | `Backspace` 删除当前对比组（同样二次确认），只删该组 control/target，不动输入文件夹；删完画面留在原位，不会被拉到最新；自动播放期间屏蔽，避免弹窗对象被切走 |
 | 全屏看图 | 双击任意预览图进入全屏，滚轮缩放、放大后拖动平移 |
 | 文件夹选择 | 路径框、浏览面板、画面都能接住拖入的文件夹；浏览器只给文件夹名（安全限制），由本机服务按名字定位，先在当前/输出/输入目录附近找，再按层展开扫盘；仍找不到就提示用「资源管理器里 Ctrl+C → 页面 Ctrl+V」取剪贴板里的真实路径 |
-| 远程省流 | 非本机访问自动关闭历史浏览与缩略图，仅保留控制台、日志、半自动确认与实时预览 |
+| 远程省流 | 非本机访问自动关闭历史浏览与缩略图，仅保留控制台、日志与实时预览 |
 | 图像适配 | 左右分栏紧贴中缝；"适应 / 铺满"可切换，选择记在浏览器本地 |
+| 界面风格 | 暖纸色工作台 + 炭黑暗房对比舞台（与图片打标器同一套设计语言）；右上角切换浅色 / 深色主题并记住选择 |
 | 键盘 | `↑`/`↓` 切图、`空格` 重生成、`Backspace` 删除（播放中屏蔽）、`Tab` 沉浸模式、`Ctrl+B` 收放控制面板、`Esc` 退出（播放中先停播放） |
 
 **目录约定**
@@ -499,7 +511,8 @@ python batch_anime2real_viewer.py --port 8765 --comfy 127.0.0.1:8188
 
 | 文件 | 位置 | 作用 |
 |------|------|------|
-| 图片打标器配置 | `tools/tagging/image_tagger/code/config.ini` | 模型 API、提示词模板、过滤词、长度上限 |
+| 图片打标器配置 | `tools/tagging/image_tagger/code/config.ini` | 模型 API、提示词模板、过滤词、长度上限；命名配置存于同一文件 |
+| 图片打标器预设组 / 会话 | `tools/tagging/image_tagger/code/presets.json` · `workspace_state.json` | 预设标签组、上次打开的文件夹与最近记录（运行期自动生成） |
 | 视频打标器配置 | `tools/tagging/video_tagger/code/config.ini` | 模型、帧率、采样帧数、窗口尺寸、过滤词 |
 | 视频 AI 提示词 | `tools/tagging/video_tagger/code/video_prompt.txt` | 独立外部提示词，可在配置窗口编辑 |
 | 图片筛选配置 | `tools/image_processing/image_filter/config.ini` | 视觉模型与筛选参数 |
@@ -530,9 +543,11 @@ Ai_visual_processing_tools/
 ├── README.html                         # README 的 HTML 导出
 └── tools/
     ├── tagging/                        # 打标与标签
-    │   ├── image_tagger/               # 图片打标器（PyQt5）
-    │   │   ├── main.py  tagger_ui.py  image_processor.py  styles.py
-    │   │   ├── code/                   # AI 生成、配置、标签管理、统计、重命名
+    │   ├── image_tagger/               # 图片打标器（WebUI：Flask + 原生 JS）
+    │   │   ├── main.py  server.py       # 入口 / Flask 服务与 REST API
+    │   │   ├── core/                   # 工作区文件操作、AI 提示词、配置读写
+    │   │   ├── webui/                  # 单页前端 index.html / style.css / app.js
+    │   │   ├── code/                   # config.ini（+ 运行期 presets.json / workspace_state.json）
     │   │   └── 启动打标器.bat
     │   ├── video_tagger/               # 视频打标器（Tkinter）
     │   │   ├── README.md
@@ -583,7 +598,7 @@ Ai_visual_processing_tools/
 
 | 类别 | 技术 |
 |------|------|
-| **GUI** | PyQt5（打标器、标签预览、手动过滤、缩放、文件夹批处理）、Tkinter（视频打标、配对、AI 筛选、媒体转换、音频拼接、PDF、ComfyUI 放大）、Web（批量裁剪网页版、ComfyUI 控制台 Flask + 原生 JS） |
+| **GUI** | PyQt5（标签预览、手动过滤、缩放、文件夹批处理）、Tkinter（视频打标、配对、AI 筛选、媒体转换、音频拼接、PDF、ComfyUI 放大）、Web（图片打标器 Flask + 原生 JS、批量裁剪网页版、ComfyUI 控制台 FastAPI + 原生 JS） |
 | **AI** | OpenAI Python SDK（兼容 LM Studio / Ollama / vLLM / DeepSeek / SiliconCloud），视觉语言模型，base64 图片输入 |
 | **图像** | Pillow（格式转换、缩放、裁剪、动画 WebP、dHash/pHash）、OpenCV（帧读写、BGR↔RGB、视频封面）、QImage/QPixmap 渲染 |
 | **视频/音频** | OpenCV 帧处理 + ffmpeg / ffprobe（切割、改帧率、concat、音视频转换） |

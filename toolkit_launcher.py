@@ -39,11 +39,11 @@ CREATE_NEW_CONSOLE = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
 TOOLS_CONFIG = {
     "打标 / 标签": [
         {
-            "name": "图片打标器 (主程序)",
+            "name": "图片打标器 (WebUI)",
             "path": "tools/tagging/image_tagger/main.py",
-            "desc": "缩略图网格浏览、标签增删改查、AI提示词生成、批量打标、导出重命名",
+            "desc": "浏览器 WebUI：网格浏览、标签编辑、AI 提示词生成、多选批量操作、导出重命名、安全打乱",
             "icon": "🖼️", "icon_color": "#4A90D9",
-            "ui": "gui"
+            "ui": "web"
         },
         {
             "name": "视频打标器",
@@ -225,7 +225,7 @@ TOOLS_CONFIG = {
         {
             "name": "批量动漫转写实",
             "path": "tools/comfyui/batch_anime2real_viewer.py",
-            "desc": "浏览器控制完整批处理：参数/预设/半自动确认/进度日志/实时双图/对比浏览，平板可访问；启动后保留控制台窗口可看日志、Ctrl+C 退出",
+            "desc": "浏览器控制完整批处理：参数/预设/进度日志/实时双图/对比浏览，平板可访问；启动后保留控制台窗口可看日志、Ctrl+C 退出",
             "icon": "🖥️", "icon_color": "#7986CB",
             "ui": "cli"
         },
@@ -284,6 +284,8 @@ class Theme:
     BADGE_GUI_FG = "#2e7d32"
     BADGE_CLI_BG = "#fff8e1"
     BADGE_CLI_FG = "#e65100"
+    BADGE_WEB_BG = "#e3f2fd"
+    BADGE_WEB_FG = "#1565c0"
 
     # 边框
     BORDER       = "#dbe8f0"
@@ -500,10 +502,13 @@ class ToolkitLauncher:
 
             # 分类标题
             gui_n = sum(1 for t in tools if t.get("ui", "gui") == "gui")
+            web_n = sum(1 for t in tools if t.get("ui", "gui") == "web")
             cli_n = sum(1 for t in tools if t.get("ui", "gui") == "cli")
             parts = [f"{cat}"]
             if gui_n:
                 parts.append(f"{gui_n} 个 GUI")
+            if web_n:
+                parts.append(f"{web_n} 个网页应用")
             if cli_n:
                 parts.append(f"{cli_n} 个脚本")
             cat_text = "  ·  ".join(parts)
@@ -575,6 +580,8 @@ class ToolkitLauncher:
         ui_type = tool_data.get("ui", "gui")
         if ui_type == "gui":
             badge_text, badge_bg, badge_fg = "GUI", Theme.BADGE_GUI_BG, Theme.BADGE_GUI_FG
+        elif ui_type == "web":
+            badge_text, badge_bg, badge_fg = "Web", Theme.BADGE_WEB_BG, Theme.BADGE_WEB_FG
         else:
             badge_text, badge_bg, badge_fg = "脚本", Theme.BADGE_CLI_BG, Theme.BADGE_CLI_FG
 
@@ -645,9 +652,10 @@ class ToolkitLauncher:
     # ---- 状态栏 ----
     def _update_status(self, searching=False):
         gui_n = sum(1 for t in self.all_tools if t.get("ui", "gui") == "gui")
+        web_n = sum(1 for t in self.all_tools if t.get("ui", "gui") == "web")
         cli_n = sum(1 for t in self.all_tools if t.get("ui", "gui") == "cli")
         total = len(self.all_tools)
-        base = f"共 {total} 个工具  |  GUI 界面: {gui_n}  |  命令行: {cli_n}"
+        base = f"共 {total} 个工具  |  GUI 界面: {gui_n}  |  网页应用: {web_n}  |  命令行: {cli_n}"
         if searching:
             visible = sum(1 for cat, f in self._category_frames.items()
                           for c in f.winfo_children() if c.winfo_ismapped())
@@ -685,7 +693,8 @@ class ToolkitLauncher:
                 # 两种方式都和启动器自身控制台解耦，关闭启动器不会连带结束。
                 # GUI 工具的标准流指向 DEVNULL，避免启动器控制台关闭后
                 # 工具里的 print/log 继续写旧控制台句柄而报错。
-                if tool_data.get("ui", "gui") == "cli":
+                # 网页应用本地服务同样开一个控制台窗口：显示访问地址、日志与停止服务提示
+                if tool_data.get("ui", "gui") in ("cli", "web"):
                     popen_kwargs = {"creationflags": CREATE_NEW_CONSOLE}
                 else:
                     popen_kwargs = {

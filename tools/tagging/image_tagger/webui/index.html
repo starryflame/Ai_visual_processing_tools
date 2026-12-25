@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#F2EFE9">
+<title>图片打标器 · Tagging Desk</title>
+<link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<!-- ======================= SVG icon sprite ======================= -->
+<svg xmlns="http://www.w3.org/2000/svg" style="position:absolute;width:0;height:0;overflow:hidden" aria-hidden="true">
+  <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.6c.7 0 1.3.3 1.8.7l1.3 1.3h6.3A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.4L4 8.2"/><path d="M4 4v4.2h4.2"/><path d="M4 13a8 8 0 0 0 14.5 4.4L20 15.8"/><path d="M20 20v-4.2h-4.2"/></symbol>
+  <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h8"/><path d="M17 7h3"/><path d="M4 17h3"/><path d="M12 17h8"/><path d="M4 12h13"/><path d="M20 12h0"/><circle cx="14.5" cy="7" r="2.3"/><circle cx="9.5" cy="17" r="2.3"/><circle cx="19" cy="12" r="2"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2.2M12 19.3v2.2M4.2 4.2l1.6 1.6M18.2 18.2l1.6 1.6M2.5 12h2.2M19.3 12h2.2M4.2 19.8l1.6-1.6M18.2 5.8l1.6-1.6"/></symbol>
+  <symbol id="i-power" viewBox="0 0 24 24"><path d="M12 3.5v7.8"/><path d="M7.1 6.6a7.6 7.6 0 1 0 9.8 0"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20.5 14.2A8.6 8.6 0 1 1 9.8 3.5a7 7 0 0 0 10.7 10.7z"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.8"/><path d="M20.5 20.5l-4.3-4.3"/></symbol>
+  <symbol id="i-chev-left" viewBox="0 0 24 24"><path d="M15 5.5 8.5 12l6.5 6.5"/></symbol>
+  <symbol id="i-chev-right" viewBox="0 0 24 24"><path d="M9 5.5 15.5 12 9 18.5"/></symbol>
+  <symbol id="i-chev-down" viewBox="0 0 24 24"><path d="M5.5 9 12 15.5 18.5 9"/></symbol>
+  <symbol id="i-chev-up" viewBox="0 0 24 24"><path d="M5.5 15 12 8.5 18.5 15"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.6l4.5 4.5L19 7.4"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16"/><path d="M9.5 7V4.5h5V7"/><path d="M6.2 7l.9 12.2c.1.7.7 1.3 1.4 1.3h7c.7 0 1.3-.6 1.4-1.3L17.8 7"/><path d="M10 11v5.5M14 11v5.5"/></symbol>
+  <symbol id="i-edit" viewBox="0 0 24 24"><path d="M12 20h8.5"/><path d="M16.4 3.6a2.2 2.2 0 0 1 3.1 3.1L7 19.2l-4.2 1.1L4 16.1z"/></symbol>
+  <symbol id="i-arrow-up" viewBox="0 0 24 24"><path d="M12 19V5.5"/><path d="M6 11.5l6-6 6 6"/></symbol>
+  <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M11 3.5l1.9 4.9 4.9 1.9-4.9 1.9L11 17.1l-1.9-4.9-4.9-1.9 4.9-1.9z"/><path d="M18.6 14.4l.9 2.2 2.2.9-2.2.9-.9 2.2-.9-2.2-2.2-.9 2.2-.9z"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></symbol>
+  <symbol id="i-export" viewBox="0 0 24 24"><path d="M12 3.5v11.5"/><path d="M7.5 10.5 12 15l4.5-4.5"/><path d="M4.5 19.5h15"/></symbol>
+  <symbol id="i-shuffle" viewBox="0 0 24 24"><path d="M3.5 6.5h3.2c4.2 0 6.2 11 10.4 11h3.4"/><path d="M3.5 17.5h3.2c1.2 0 2.2-.9 3.1-2.1"/><path d="M13.4 8.6c.9-1.2 1.9-2.1 3.1-2.1h3.6"/><path d="M17.5 3.8l2.9 2.7-2.9 2.7"/><path d="M17.5 14.8l2.9 2.7-2.9 2.7"/></symbol>
+  <symbol id="i-image" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><circle cx="8.6" cy="9.6" r="1.6"/><path d="M21 15.2l-4.6-4.6L5.2 19.5"/></symbol>
+  <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.8"/><path d="M12 11v5.5"/><circle cx="12" cy="7.8" r=".9" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-warning" viewBox="0 0 24 24"><path d="M12 3.8 21.3 20H2.7z"/><path d="M12 9.5v4.8"/><circle cx="12" cy="17.1" r=".9" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-folder-plus" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5h3.6c.7 0 1.3.3 1.8.7l1.3 1.3h6.3A2.5 2.5 0 0 1 21 9.5v8A2.5 2.5 0 0 1 18.5 20h-13A2.5 2.5 0 0 1 3 17.5z"/><path d="M12 11.2v4.6M9.7 13.5h4.6"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.8 12 5.8 21.5 12 21.5 12 18 18.2 12 18.2 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+  <symbol id="i-eye-off" viewBox="0 0 24 24"><path d="M4 4l16 16"/><path d="M9.6 5.9A9.6 9.6 0 0 1 12 5.8c6 0 9.5 6.2 9.5 6.2a16.5 16.5 0 0 1-3 3.6"/><path d="M6.1 8.2A16 16 0 0 0 2.5 12S6 18.2 12 18.2c1.2 0 2.3-.2 3.3-.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></symbol>
+  <symbol id="i-tag" viewBox="0 0 24 24"><path d="M20.3 13.2 13 20.5a1.8 1.8 0 0 1-2.5 0L3.5 13.5V4.5c0-.6.4-1 1-1h9l6.8 6.8a2 2 0 0 1 0 2.9z"/><circle cx="8" cy="8.6" r="1.4"/></symbol>
+  <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20.5V4"/><path d="M4 20.5h16.5"/><path d="M8.5 17v-5.5M13 17V8M17.5 17v-7.5"/></symbol>
+  <symbol id="i-layers" viewBox="0 0 24 24"><path d="M12 3.2 3.2 8l8.8 4.8L20.8 8z"/><path d="M3.2 12.2 12 17l8.8-4.8"/><path d="M3.2 16.2 12 21l8.8-4.8"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.8"/><path d="M12 7.4V12l3.2 1.9"/></symbol>
+  <symbol id="i-expand" viewBox="0 0 24 24"><path d="M8.5 3.5h-5v5"/><path d="M15.5 3.5h5v5"/><path d="M20.5 15.5v5h-5"/><path d="M8.5 20.5h-5v-5"/></symbol>
+  <symbol id="i-drive" viewBox="0 0 24 24"><rect x="3" y="13" width="18" height="7" rx="2"/><path d="M5.5 13 8 5.5h8l2.5 7.5"/><circle cx="17" cy="16.5" r="1" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19.5V5"/><path d="M5.8 11.2 12 5l6.2 6.2"/></symbol>
+  <symbol id="i-grid" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.6"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.6"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.6"/></symbol>
+  <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.5 4.8v14.4L19.5 12z" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="9.5" y="9.5" width="5" height="5" rx="1"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/></symbol>
+  <symbol id="i-keyboard" viewBox="0 0 24 24"><rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6.5 10h1M10 10h1M13.5 10h1M17 10h1M8 14h8"/></symbol>
+  <symbol id="i-clipboard" viewBox="0 0 24 24"><rect x="5" y="4.5" width="14" height="16" rx="2"/><path d="M9 4.5V3.2h6v1.3"/><path d="M8.5 10h7M8.5 13.5h7M8.5 17h4"/></symbol>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M4.5 12h15"/><path d="M13 5.5 19.5 12 13 18.5"/></symbol>
+</svg>
+
+<div class="app" id="app">
+
+  <!-- ======================= Top bar ======================= -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 36 36"><rect width="36" height="36" rx="10" fill="currentColor"/><path d="M9 17.4v-6.6c0-.9.7-1.6 1.6-1.6h6.5c.5 0 .9.2 1.2.5l8.6 8.6c.7.7.7 1.7 0 2.4l-5.4 5.4c-.7.7-1.7.7-2.4 0l-8.6-8.6c-.3-.3-.5-.7-.5-1.1z" fill="#fff" opacity=".94"/><circle cx="14.2" cy="14.2" r="1.9" fill="currentColor"/></svg>
+      </span>
+      <div class="brand-text">
+        <h1>图片打标器</h1>
+        <p>TAGGING DESK</p>
+      </div>
+    </div>
+
+    <button class="folder-pill" id="btn-folder" type="button" title="打开 / 切换 / 追加图片文件夹">
+      <svg class="ic"><use href="#i-folder"/></svg>
+      <span class="folder-pill-text">
+        <span class="folder-pill-name" id="folder-name">未打开文件夹</span>
+        <span class="folder-pill-path" id="folder-path">选择图片目录开始打标</span>
+      </span>
+      <svg class="ic sm"><use href="#i-chev-down"/></svg>
+    </button>
+
+    <div class="top-progress" id="top-progress" title="已打标图片比例">
+      <div class="progress-meta"><b id="tagged-count">0</b><span class="sep">/</span><span id="total-count">0</span><span class="lbl">已打标</span></div>
+      <div class="progress-track"><div class="progress-fill" id="progress-fill"></div></div>
+    </div>
+
+    <div class="top-actions">
+      <button class="icon-btn" id="btn-refresh" type="button" title="重新扫描文件夹 (F5)" aria-label="刷新">
+        <svg class="ic"><use href="#i-refresh"/></svg>
+      </button>
+      <div class="menu-wrap">
+        <button class="icon-btn" id="btn-more" type="button" title="更多操作" aria-label="更多操作">
+          <svg class="ic"><use href="#i-more"/></svg>
+        </button>
+        <div class="menu" id="menu-more" hidden>
+          <button class="menu-item" data-action="export"><svg class="ic"><use href="#i-export"/></svg>导出重命名…</button>
+          <button class="menu-item" data-action="shuffle"><svg class="ic"><use href="#i-shuffle"/></svg>打乱文件名…</button>
+          <button class="menu-item" data-action="shortcuts"><svg class="ic"><use href="#i-keyboard"/></svg>快捷键</button>
+          <div class="menu-sep"></div>
+          <button class="menu-item" data-action="config-path"><svg class="ic"><use href="#i-info"/></svg>配置与数据位置</button>
+        </div>
+      </div>
+      <button class="btn ghost settings-btn" id="btn-settings" type="button" title="模型与生成设置">
+        <svg class="ic"><use href="#i-sliders"/></svg><span>模型与生成</span>
+      </button>
+      <button class="icon-btn" id="btn-theme" type="button" title="切换浅色 / 深色主题" aria-label="切换主题">
+        <svg class="ic"><use id="theme-icon" href="#i-moon"/></svg>
+      </button>
+      <button class="icon-btn quit-btn" id="btn-quit" type="button" title="退出程序（停止本地服务）" aria-label="退出程序">
+        <svg class="ic"><use href="#i-power"/></svg>
+      </button>
+    </div>
+  </header>
+
+  <!-- ======================= Workspace ======================= -->
+  <div class="workspace">
+
+    <!-- Library -->
+    <aside class="library" id="library" aria-label="图库">
+      <div class="panel-head">
+        <div class="panel-title">图库 <span class="count" id="lib-count">0</span></div>
+        <button class="icon-btn tiny" id="btn-density" type="button" title="切换缩略图密度">
+          <svg class="ic"><use href="#i-grid"/></svg>
+        </button>
+      </div>
+      <div class="search-box">
+        <svg class="ic"><use href="#i-search"/></svg>
+        <input id="search-input" type="text" placeholder="搜索文件名或标签…" autocomplete="off" spellcheck="false">
+        <kbd>/</kbd>
+        <button class="search-clear" id="search-clear" type="button" hidden aria-label="清空搜索"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="segmented" id="filter-seg" role="tablist" aria-label="按打标状态筛选">
+        <button type="button" data-filter="all" class="active">全部<em id="f-all">0</em></button>
+        <button type="button" data-filter="untagged">未标<em id="f-untagged">0</em></button>
+        <button type="button" data-filter="tagged">已标<em id="f-tagged">0</em></button>
+      </div>
+      <div class="thumbs-scroll" id="thumbs-scroll">
+        <div class="thumbs-grid" id="thumbs-grid"></div>
+        <div class="lib-empty" id="lib-empty" hidden>
+          <svg class="ic"><use href="#i-image"/></svg>
+          <p id="lib-empty-title">还没有图片</p>
+          <span id="lib-empty-text">打开一个文件夹开始</span>
+        </div>
+      </div>
+      <div class="lib-foot">
+        <span><kbd>Ctrl</kbd> / <kbd>Shift</kbd> 点击多选</span>
+        <span class="lib-foot-count" id="lib-visible-count"></span>
+      </div>
+    </aside>
+
+    <!-- Center: stage + tag dock -->
+    <main class="center">
+      <section class="stage" id="stage">
+        <!-- Landing -->
+        <div class="landing" id="landing">
+          <div class="landing-art" aria-hidden="true">
+            <div class="landing-card c1"></div>
+            <div class="landing-card c2"></div>
+            <div class="landing-card c3">
+              <svg class="ic"><use href="#i-image"/></svg>
+            </div>
+          </div>
+          <div class="landing-copy">
+            <span class="eyebrow">LOCAL · BROWSER · FAST</span>
+            <h2>把图片文件夹放进来，<br>开始安静地打标。</h2>
+            <p>图片和同名 <code>.txt</code> 标签留在原处，浏览器里完成浏览、标签编辑、AI 提示词反推与批量整理。</p>
+            <div class="landing-actions">
+              <button class="btn primary lg" id="landing-open" type="button"><svg class="ic"><use href="#i-folder"/></svg>打开图片文件夹</button>
+              <button class="btn ghost-light lg" id="landing-append" type="button"><svg class="ic"><use href="#i-folder-plus"/></svg>追加到当前列表</button>
+            </div>
+            <div class="landing-drop-hint">或直接把文件夹拖进窗口</div>
+            <div class="landing-recents" id="landing-recents" hidden>
+              <span class="recents-label">最近打开</span>
+              <div class="recents-list" id="landing-recents-list"></div>
+            </div>
+          </div>
+          <div class="landing-feats">
+            <div><b>AI 提示词</b><span>兼容 OpenAI 接口，自动校验重试</span></div>
+            <div><b>批量标签</b><span>多选后统一增删改、套用预设组</span></div>
+            <div><b>安全整理</b><span>非破坏性导出，原目录只改 txt</span></div>
+          </div>
+        </div>
+
+        <!-- Viewer -->
+        <div class="viewer" id="viewer" hidden>
+          <div class="stage-top">
+            <div class="stage-file">
+              <span class="stage-filename" id="stage-filename"></span>
+              <span class="stage-folder" id="stage-folder"></span>
+            </div>
+            <div class="stage-tools">
+              <span class="status-pill" id="stage-badge">未打标</span>
+              <button class="stage-icon-btn" id="btn-expand" type="button" title="放大查看（双击图片）" aria-label="放大查看">
+                <svg class="ic"><use href="#i-expand"/></svg>
+              </button>
+            </div>
+          </div>
+          <div class="stage-canvas" id="stage-canvas">
+            <img id="stage-img" alt="" draggable="false">
+            <div class="stage-loading" id="stage-loading"></div>
+            <div class="stage-error" id="stage-error" hidden>
+              <svg class="ic"><use href="#i-warning"/></svg>
+              <p id="stage-error-text">图片加载失败</p>
+              <button class="btn ghost-light compact" id="btn-retry-image" type="button">重新加载</button>
+            </div>
+          </div>
+          <button class="stage-arrow prev" id="btn-prev" type="button" title="上一张 (←)" aria-label="上一张"><svg class="ic"><use href="#i-chev-left"/></svg></button>
+          <button class="stage-arrow next" id="btn-next" type="button" title="下一张 (→)" aria-label="下一张"><svg class="ic"><use href="#i-chev-right"/></svg></button>
+          <div class="stage-nav">
+            <span class="stage-pos" id="stage-pos">0 / 0</span>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tag dock -->
+      <section class="dock" id="dock">
+        <div class="dock-head">
+          <div class="dock-title">
+            <svg class="ic"><use href="#i-tag"/></svg>
+            <span>当前标签</span>
+            <span class="pill-count" id="tag-count">0</span>
+            <span class="dock-sub" id="dock-sub"></span>
+          </div>
+          <div class="dock-actions">
+            <button class="btn quiet compact" id="btn-copy-tags" type="button" title="复制当前图片的标签文本">
+              <svg class="ic"><use href="#i-copy"/></svg><span>复制</span>
+            </button>
+            <button class="btn quiet compact" id="btn-clear-tags" type="button" title="清空当前图片的全部标签">
+              <svg class="ic"><use href="#i-trash"/></svg><span>清空</span>
+            </button>
+            <div class="menu-wrap">
+              <button class="btn ai compact" id="btn-ai" type="button">
+                <svg class="ic"><use href="#i-sparkles"/></svg><span id="btn-ai-label">AI 生成提示词</span><svg class="ic xs"><use href="#i-chev-down"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="chips-area" id="chips-area">
+          <div class="chips" id="tag-chips"></div>
+          <div class="chips-empty" id="chips-empty" hidden>这张图片还没有标签。在下方输入添加，或让 AI 反推提示词。</div>
+        </div>
+
+        <div class="tag-input-wrap">
+          <div class="tag-input-row">
+            <span class="tag-hash">#</span>
+            <input id="tag-input" type="text" placeholder="添加标签，回车确认；可一次粘贴多个（逗号分隔）" autocomplete="off" spellcheck="false" disabled>
+            <button class="btn primary compact" id="btn-add-tag" type="button" disabled>添加</button>
+          </div>
+          <div class="suggest" id="suggest" hidden></div>
+        </div>
+      </section>
+
+      <!-- ======================= Selection bar (multi-select mode) ======================= -->
+      <div class="selbar" id="selbar" hidden>
+        <div class="selbar-count"><span class="sel-dot"></span>已选 <b id="sel-count">0</b> 张</div>
+        <div class="selbar-sep"></div>
+        <div class="selbar-add">
+          <input id="batch-tag-input" type="text" placeholder="给已选图片添加标签…" autocomplete="off" spellcheck="false">
+          <button class="btn primary compact" id="btn-batch-add" type="button">添加</button>
+        </div>
+        <div class="menu-wrap">
+          <button class="btn quiet compact" id="btn-batch-presets" type="button"><svg class="ic"><use href="#i-layers"/></svg><span class="selbar-btn-text">套用预设</span><svg class="ic xs"><use href="#i-chev-up"/></svg></button>
+          <div class="menu up" id="menu-batch-presets" hidden></div>
+        </div>
+        <button class="btn quiet compact" id="btn-sel-ai" type="button" title="为已选图片批量反推提示词"><svg class="ic"><use href="#i-sparkles"/></svg><span id="btn-sel-ai-label">AI 生成</span></button>
+        <button class="btn quiet compact danger-text" id="btn-batch-delete" type="button"><svg class="ic"><use href="#i-trash"/></svg><span class="selbar-btn-text">删除</span></button>
+        <div class="selbar-sep"></div>
+        <button class="icon-btn tiny" id="btn-clear-sel" type="button" title="取消多选 (Esc)" aria-label="取消多选"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+
+      <!-- AI job progress (always at the bottom of the center column, above any mode) -->
+      <div class="ai-progress" id="ai-progress" hidden>
+        <div class="ai-progress-top">
+          <span class="ai-spinner" aria-hidden="true"></span>
+          <span class="ai-progress-text" id="ai-progress-text">AI 生成中…</span>
+          <button class="link-btn" id="ai-progress-log" type="button">日志</button>
+          <button class="btn quiet compact" id="ai-progress-cancel" type="button">停止</button>
+        </div>
+        <div class="ai-progress-track"><div class="ai-progress-fill" id="ai-progress-fill"></div></div>
+      </div>
+    </main>
+
+    <!-- Inspector -->
+    <aside class="inspector" aria-label="统计与预设">
+      <div class="insp-tabs" role="tablist">
+        <button class="insp-tab active" data-tab="stats" type="button" role="tab">
+          <svg class="ic"><use href="#i-chart"/></svg>标签统计
+        </button>
+        <button class="insp-tab" data-tab="presets" type="button" role="tab">
+          <svg class="ic"><use href="#i-layers"/></svg>预设标签<span class="tab-badge" id="preset-badge">0</span>
+        </button>
+      </div>
+
+      <div class="insp-body">
+        <!-- Stats -->
+        <section class="insp-panel" id="panel-stats">
+          <div class="scope-row">
+            <div class="scope-info">
+              <span class="scope-label">统计范围</span>
+              <b id="stats-scope-label">当前图片</b>
+            </div>
+            <label class="switch" title="统计整个图库的标签分布（只读）">
+              <input type="checkbox" id="stats-all-toggle"><span class="switch-track"></span><span class="switch-text">全库</span>
+            </label>
+          </div>
+          <div class="search-box small">
+            <svg class="ic"><use href="#i-search"/></svg>
+            <input id="stats-search" type="text" placeholder="筛选标签…" autocomplete="off" spellcheck="false">
+          </div>
+          <div class="stats-list" id="stats-list"></div>
+          <div class="panel-empty" id="stats-empty" hidden>
+            <svg class="ic"><use href="#i-chart"/></svg>
+            <p id="stats-empty-text">还没有标签</p>
+          </div>
+        </section>
+
+        <!-- Presets -->
+        <section class="insp-panel" id="panel-presets" hidden>
+          <p class="preset-hint">点击预设组，把整组标签添加到 <b id="preset-target-label">当前图片</b>。</p>
+          <div class="pos-row">
+            <span>插入位置</span>
+            <div class="mini-seg" id="pos-toggle">
+              <button type="button" data-pos="end" class="active">末尾</button>
+              <button type="button" data-pos="front">开头</button>
+            </div>
+          </div>
+          <div class="preset-list" id="preset-list"></div>
+          <div class="panel-empty" id="preset-empty" hidden>
+            <svg class="ic"><use href="#i-layers"/></svg>
+            <p>还没有预设标签组</p>
+            <span>把常用标签组合存成一组，例如「1girl, 长发, 校园」</span>
+          </div>
+          <div class="preset-add">
+            <textarea id="preset-input" class="textarea" rows="2" placeholder="新预设组：1girl, 长发, 校园（逗号分隔）" spellcheck="false"></textarea>
+            <button class="btn secondary compact" id="btn-preset-add" type="button"><svg class="ic"><use href="#i-plus"/></svg>保存为预设组</button>
+          </div>
+        </section>
+      </div>
+    </aside>
+  </div>
+
+  <!-- ======================= AI popover (anchored to AI buttons) ======================= -->
+  <div class="ai-pop" id="ai-pop" role="dialog" aria-label="AI 生成提示词" hidden>
+    <div class="pop-head">
+      <div>
+        <b>AI 生成提示词</b>
+        <span class="pop-sub" id="ai-pop-model">模型 —</span>
+      </div>
+      <span class="pop-target" id="ai-target-text">当前图片</span>
+    </div>
+    <label class="field-label" for="ai-prompt">本次使用的提示词 <button class="link-btn" id="ai-restore-prompt" type="button">恢复默认</button></label>
+    <textarea id="ai-prompt" class="textarea" rows="5" spellcheck="false"></textarea>
+    <p class="pop-hint">将覆盖目标图片的现有标签；含过滤词、过短或超过长度上限会自动重试（最多 10 次）。</p>
+    <div class="pop-actions">
+      <button class="btn quiet compact" id="ai-pop-cancel" type="button">取消</button>
+      <button class="btn primary compact" id="ai-start" type="button"><svg class="ic"><use href="#i-sparkles"/></svg>开始生成</button>
+    </div>
+  </div>
+
+  <!-- ======================= Drop overlay ======================= -->
+  <div class="drop-overlay" id="drop-overlay" hidden>
+    <div class="drop-card">
+      <svg class="ic"><use href="#i-folder-plus"/></svg>
+      <b>松开鼠标，打开这个文件夹</b>
+      <span>文件夹会先在本机定位，再由你确认打开或追加</span>
+    </div>
+  </div>
+
+  <!-- ======================= Toasts ======================= -->
+  <div class="toasts" id="toasts" aria-live="polite"></div>
+
+  <!-- ======================= Lightbox ======================= -->
+  <div class="lightbox" id="lightbox" hidden>
+    <div class="lightbox-top">
+      <span id="lightbox-caption"></span>
+      <div class="lightbox-tools">
+        <button class="stage-icon-btn" id="lightbox-zoom-reset" type="button" title="恢复适应窗口">适应</button>
+        <button class="stage-icon-btn" id="lightbox-close" type="button" title="关闭 (Esc)" aria-label="关闭"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+    </div>
+    <div class="lightbox-stage" id="lightbox-stage">
+      <img id="lightbox-img" alt="" draggable="false">
+    </div>
+    <div class="lightbox-hint">滚轮缩放 · 放大后拖动平移 · 双击切换 2× / 适应 · ← → 切换图片 · Esc 关闭</div>
+  </div>
+
+  <!-- ======================= Confirm modal ======================= -->
+  <div class="modal-mask" id="modal-confirm" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true">
+      <div class="modal-head compact">
+        <h3 id="confirm-title">确认</h3>
+        <button class="icon-btn tiny modal-x" type="button" data-close="modal-confirm"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <div class="confirm-message" id="confirm-message"></div>
+      </div>
+      <div class="modal-foot">
+        <button class="btn quiet" id="confirm-cancel" type="button">取消</button>
+        <button class="btn danger" id="confirm-ok" type="button">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================= Prompt modal ======================= -->
+  <div class="modal-mask" id="modal-prompt" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true">
+      <div class="modal-head compact">
+        <h3 id="prompt-title">输入</h3>
+        <button class="icon-btn tiny modal-x" type="button" data-close="modal-prompt"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <label class="field-label" id="prompt-label" for="prompt-input"></label>
+        <input class="input" id="prompt-input" type="text" autocomplete="off" spellcheck="false">
+        <p class="field-hint" id="prompt-hint"></p>
+      </div>
+      <div class="modal-foot">
+        <button class="btn quiet" id="prompt-cancel" type="button">取消</button>
+        <button class="btn primary" id="prompt-ok" type="button">确定</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================= Folder modal ======================= -->
+  <div class="modal-mask" id="modal-folder" hidden>
+    <div class="modal modal-folder" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div class="modal-title-group">
+          <h3 id="folder-modal-title">打开图片文件夹</h3>
+          <p class="modal-sub" id="folder-modal-sub">在本机目录中定位图片文件夹；标签写在图片同目录的同名 .txt 中。</p>
+        </div>
+        <button class="icon-btn tiny modal-x" type="button" data-close="modal-folder"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="folder-toolbar">
+        <button class="btn quiet compact" id="folder-up" type="button" title="上一级"><svg class="ic"><use href="#i-up"/></svg>上一级</button>
+        <div class="folder-pathbar">
+          <input id="folder-path-input" type="text" autocomplete="off" spellcheck="false" placeholder="输入或粘贴完整路径后回车">
+          <button class="btn quiet compact" id="folder-go" type="button">前往</button>
+        </div>
+        <button class="btn quiet compact" id="folder-new" type="button" title="在当前目录新建文件夹"><svg class="ic"><use href="#i-folder-plus"/></svg>新建</button>
+      </div>
+      <div class="folder-grid">
+        <div class="folder-side">
+          <div class="side-label">快捷位置</div>
+          <div class="folder-quick" id="folder-quick"></div>
+          <div class="side-label">磁盘</div>
+          <div class="folder-drives" id="folder-drives"></div>
+          <div class="side-label">最近打开</div>
+          <div class="folder-recents" id="folder-recents"></div>
+        </div>
+        <div class="folder-main">
+          <div class="folder-list" id="folder-list"></div>
+          <div class="folder-empty" id="folder-empty" hidden>这个目录下没有子文件夹，可以直接打开当前目录。</div>
+        </div>
+      </div>
+      <div class="modal-foot folder-foot">
+        <div class="folder-current">
+          <span class="folder-current-label">当前目录</span>
+          <span class="folder-current-path" id="folder-current">—</span>
+          <span class="folder-current-meta" id="folder-current-meta"></span>
+        </div>
+        <div class="folder-actions" id="folder-actions">
+          <button class="btn quiet" id="folder-cancel" type="button">取消</button>
+          <button class="btn secondary" id="folder-append" type="button"><svg class="ic"><use href="#i-folder-plus"/></svg>追加到列表</button>
+          <button class="btn primary" id="folder-open" type="button"><svg class="ic"><use href="#i-folder"/></svg>打开此文件夹</button>
+          <button class="btn primary" id="folder-pick" type="button" hidden>选择此目录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================= Export modal ======================= -->
+  <div class="modal-mask" id="modal-export" hidden>
+    <div class="modal modal-md" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div class="modal-title-group">
+          <h3>导出重命名</h3>
+          <p class="modal-sub">把图片复制到目标目录并按「前缀_编号」重命名，同名标签文件一并复制；<b>不会改动原始文件</b>。</p>
+        </div>
+        <button class="icon-btn tiny modal-x" type="button" data-close="modal-export"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body exp-body">
+        <div class="field">
+          <span class="field-label">导出范围</span>
+          <div class="exp-scope" id="exp-scope">
+            <label class="radio-card"><input type="radio" name="expScope" value="all" checked><span><b>全部图片</b><em id="exp-all-count">0 张</em></span></label>
+            <label class="radio-card" id="exp-scope-sel-card"><input type="radio" name="expScope" value="selected"><span><b>已选图片</b><em id="exp-sel-count">0 张</em></span></label>
+          </div>
+        </div>
+        <div class="field-grid two">
+          <label class="field">
+            <span class="field-label">文件名前缀</span>
+            <input class="input" id="exp-prefix" type="text" value="image" spellcheck="false" autocomplete="off">
+          </label>
+          <label class="field">
+            <span class="field-label">起始编号</span>
+            <input class="input" id="exp-start" type="number" value="1" min="0" step="1">
+          </label>
+        </div>
+        <div class="field">
+          <span class="field-label">编号预览</span>
+          <div class="exp-preview" id="exp-preview">image_0001.png · image_0002.png · …</div>
+        </div>
+        <div class="check-list">
+          <label class="check-row"><input type="checkbox" id="exp-shuffle"><span><b>打乱导出顺序</b><em>随机顺序编号，便于后续训练采样</em></span></label>
+          <label class="check-row"><input type="checkbox" id="exp-only-tagged"><span><b>仅导出已打标图片</b><em>跳过没有标签的图片</em></span></label>
+        </div>
+        <div class="field">
+          <span class="field-label">目标目录</span>
+          <div class="path-row">
+            <input class="input mono" id="exp-target" type="text" placeholder="输入或选择目标目录…" spellcheck="false" autocomplete="off">
+            <button class="btn secondary compact" id="btn-exp-browse" type="button"><svg class="ic"><use href="#i-folder"/></svg>选择…</button>
+          </div>
+        </div>
+        <div class="notice" id="exp-warn">
+          <svg class="ic"><use href="#i-info"/></svg>
+          <span>目标目录中若存在同名文件会被覆盖；导出的是复制件，原目录保持不变。</span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <span class="foot-note" id="exp-summary"></span>
+        <button class="btn quiet" id="btn-exp-cancel" type="button">取消</button>
+        <button class="btn primary" id="btn-exp-start" type="button"><svg class="ic"><use href="#i-export"/></svg>开始导出</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================= Settings modal ======================= -->
+  <div class="modal-mask" id="modal-settings" hidden>
+    <div class="modal modal-lg" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div class="modal-title-group">
+          <h3>模型与生成设置</h3>
+          <p class="modal-sub">用于 AI 提示词反推的 OpenAI 兼容接口；配置保存在 <code id="settings-path">code/config.ini</code></p>
+        </div>
+        <button class="icon-btn tiny modal-x" type="button" data-close="modal-settings"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body settings-body" id="settings-body">
+
+        <section class="set-section">
+          <div class="set-head"><span class="set-no">01</span><h4>API 连接</h4><span class="set-desc">兼容 Ollama / vLLM / LM Studio / OpenAI / DeepSeek / SiliconCloud</span></div>
+          <div class="service-chips" id="service-chips"></div>
+          <div class="field-grid two">
+            <label class="field span2">
+              <span class="field-label">API Base URL</span>
+              <input class="input mono" id="set-base-url" type="text" placeholder="例如 http://127.0.0.1:11434/v1" spellcheck="false" autocomplete="off">
+            </label>
+            <label class="field">
+              <span class="field-label">API Key</span>
+              <div class="input-affix">
+                <input class="input mono" id="set-api-key" type="password" placeholder="本地服务可填 ollama / EMPTY" spellcheck="false" autocomplete="off">
+                <button class="affix-btn" id="btn-toggle-key" type="button" title="显示 / 隐藏 API Key" aria-label="显示或隐藏 API Key"><svg class="ic"><use href="#i-eye"/></svg></button>
+              </div>
+            </label>
+            <label class="field">
+              <span class="field-label">模型名称</span>
+              <div class="input-affix">
+                <input class="input mono" id="set-model" type="text" list="models-datalist" placeholder="例如 qwen3-vl:30b" spellcheck="false" autocomplete="off">
+                <datalist id="models-datalist"></datalist>
+                <button class="affix-btn text" id="btn-fetch-models" type="button" title="从服务端拉取模型列表">拉取模型</button>
+              </div>
+            </label>
+          </div>
+          <div class="conn-row">
+            <button class="btn secondary compact" id="btn-test-conn" type="button"><svg class="ic"><use href="#i-cpu"/></svg>测试连接</button>
+            <span class="conn-status" id="conn-status"></span>
+          </div>
+          <div class="model-chips" id="model-chips"></div>
+        </section>
+
+        <section class="set-section">
+          <div class="set-head"><span class="set-no">02</span><h4>默认提示词</h4><span class="set-desc">AI 生成时默认使用；生成弹层里可临时修改</span></div>
+          <textarea class="textarea" id="set-prompt" rows="4" spellcheck="false"></textarea>
+          <div class="set-inline-end"><button class="link-btn" id="btn-reset-prompt" type="button">恢复默认提示词</button></div>
+        </section>
+
+        <section class="set-section">
+          <div class="set-head"><span class="set-no">03</span><h4>生成参数与校验</h4><span class="set-desc">含过滤词、过短或超长的结果会自动重新生成</span></div>
+          <div class="field-grid four">
+            <label class="field"><span class="field-label">Max Tokens</span><input class="input mono" id="set-max-tokens" type="number" min="1" max="131072" step="256"></label>
+            <label class="field"><span class="field-label">Temperature</span><input class="input mono" id="set-temperature" type="number" min="0" max="2" step="0.05"></label>
+            <label class="field"><span class="field-label">Top P</span><input class="input mono" id="set-top-p" type="number" min="0" max="1" step="0.05"></label>
+            <label class="field"><span class="field-label">提示词最大长度</span><input class="input mono" id="set-max-length" type="number" min="50" max="20000" step="50"></label>
+          </div>
+          <label class="field">
+            <span class="field-label">过滤词 <em>命中即判定失败并重试，用逗号分隔</em></span>
+            <textarea class="textarea" id="set-filter-words" rows="2" spellcheck="false" placeholder="不符合, 低俗, 无法提供, I cannot"></textarea>
+          </label>
+        </section>
+
+        <section class="set-section">
+          <div class="set-head"><span class="set-no">04</span><h4>命名配置</h4><span class="set-desc">把常用的模型组合存下来，一键切换</span></div>
+          <div class="named-list" id="named-list"></div>
+          <div class="named-add">
+            <input class="input" id="named-name" type="text" placeholder="新配置名称，例如：本地 Qwen3-VL" autocomplete="off" spellcheck="false">
+            <button class="btn secondary compact" id="btn-named-save" type="button">把当前表单另存为配置</button>
+          </div>
+        </section>
+
+      </div>
+      <div class="modal-foot">
+        <span class="foot-note" id="settings-note"></span>
+        <button class="btn quiet" id="btn-settings-cancel" type="button">取消</button>
+        <button class="btn primary" id="btn-settings-save" type="button"><svg class="ic"><use href="#i-check"/></svg>保存配置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================= Shortcuts modal ======================= -->
+  <div class="modal-mask" id="modal-shortcuts" hidden>
+    <div class="modal modal-sm" role="dialog" aria-modal="true">
+      <div class="modal-head compact">
+        <h3>快捷键</h3>
+        <button class="icon-btn tiny modal-x" type="button" data-close="modal-shortcuts"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body shortcuts-body">
+        <div class="sc-row"><span>上一张 / 下一张</span><span><kbd>←</kbd> <kbd>→</kbd></span></div>
+        <div class="sc-row"><span>多选（连续范围）</span><span><kbd>Shift</kbd> + 点击</span></div>
+        <div class="sc-row"><span>多选（逐个增删）</span><span><kbd>Ctrl</kbd> + 点击</span></div>
+        <div class="sc-row"><span>选中当前筛选下的全部图片</span><span><kbd>Ctrl</kbd> + <kbd>A</kbd></span></div>
+        <div class="sc-row"><span>取消多选 / 关闭弹层</span><span><kbd>Esc</kbd></span></div>
+        <div class="sc-row"><span>聚焦搜索框</span><span><kbd>/</kbd></span></div>
+        <div class="sc-row"><span>聚焦标签输入框</span><span><kbd>T</kbd></span></div>
+        <div class="sc-row"><span>放大查看当前图片</span><span>点击图片 / ⤢</span></div>
+        <div class="sc-row"><span>删除当前选中图片</span><span><kbd>Delete</kbd></span></div>
+        <div class="sc-row"><span>重新扫描文件夹</span><span><kbd>F5</kbd></span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ======================= Log modal ======================= -->
+  <div class="modal-mask" id="modal-log" hidden>
+    <div class="modal modal-md" role="dialog" aria-modal="true">
+      <div class="modal-head compact">
+        <h3 id="log-title">AI 生成日志</h3>
+        <button class="icon-btn tiny modal-x" type="button" data-close="modal-log"><svg class="ic"><use href="#i-x"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <pre class="log-view" id="log-content"></pre>
+      </div>
+      <div class="modal-foot">
+        <button class="btn quiet" id="log-close" type="button">关闭</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+  <!-- ======================= Shutdown screen ======================= -->
+  <div class="shutdown-screen" id="shutdown-screen" hidden>
+    <div class="shutdown-card">
+      <div class="shutdown-icon"><svg class="ic"><use href="#i-power"/></svg></div>
+      <h2>图片打标器已退出</h2>
+      <p>本地服务已停止，标签与设置都已保存。<br>可以直接关闭这个浏览器标签页；下次从启动器或「启动打标器.bat」重新打开即可。</p>
+    </div>
+  </div>
+
+<script src="/static/app.js"></script>
+</body>
+</html>

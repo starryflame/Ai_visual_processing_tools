@@ -7,8 +7,8 @@
 const $ = (id) => document.getElementById(id);
 
 // 用于确认浏览器实际加载到的是哪一版前端（排查缓存问题）
-const A2R_BUILD = "2026-12-15-live-anchor-layout-29";
-console.info(`[漫转写实] 前端已加载 ${A2R_BUILD} · 画面显示第 X/N 组 · 抽屉行内序号 · 横竖按显示面积取大 · 双击只看单张`);
+const A2R_BUILD = "2026-12-16-generation-order-live-insert-36";
+console.info(`[漫转写实] 前端已加载 ${A2R_BUILD} · 对比组始终按生成顺序，即时预览的新图插在当前预览图之后`);
 
 const state = {
   config: null,
@@ -18,17 +18,16 @@ const state = {
   viewer: { mode: "output", custom: "", root: "", job: "", detected: "" },
   pairState: null,
   pairs: null,
-  // 服务端给的原始顺序（固定/哈希浏览顺序），切换排序模式时据此重排
-  pairsRaw: null,
   pairsJob: null,
   pairsAt: 0,
   viewing: null,
   lastPairKey: "",
-  // true = 按生成时间排序，false = 服务端固定（哈希）顺序。
-  // 只影响列表口径，不会自动跟随/跳到最新。
-  timeOrder: true,
-  // 即时预览：新图出现时把最新一张覆盖显示在当前画面，导航坐标不动
+  // 即时预览：新图出现时把最新一张覆盖显示在当前画面，导航坐标不动；
+  // 同时记下「插在当前预览图之后」的本次会话位置（livePins）
   livePreview: false,
+  // 即时预览期间新图的插入位置：[{name, after}]，按出现顺序依次插入；
+  // 关闭即时预览 / 切目录 / 刷新页面即清空，回到纯生成顺序。
+  livePins: [],
   // 自动播放：按设定秒数自动切下一张。播放期间即时预览暂停、删除屏蔽，
   // 全屏（沉浸）与重生成照旧可用。
   autoplay: { on: false, secs: 5, timer: null, ui: null, deadline: 0 },
@@ -42,9 +41,6 @@ const state = {
   lastStatus: null,
   logSeq: 0,
   serverEpoch: null,
-  semiToken: null,
-  suppressSemiToken: null,
-  semiPrevFocus: null,
   dirTarget: null,
   modalPath: "",
   dirOpen: false,
@@ -70,23 +66,26 @@ const state = {
   prioritySig: "",
   requeuePending: false,
   pairListSig: "",
+  // 附加文件夹队列（来自状态接口/配置）：前一组跑完自动接续下一组
+  folderQueue: [],
+  folderQueueSig: "",
   // 删除确认弹窗：待删的对比组 + 弹窗前的焦点（关闭后还原）
   delAsk: null,
   delFocus: null,
-  // 重生成确认弹窗：待重新生成的对比组 + 弹窗前的焦点
+  // 重生成确认弹窗：待重新生成的对比组 + 弹窗前的焦点 + 初始提示词
   reqAsk: null,
   reqFocus: null,
+  reqPromptBase: "",
 };
 
 const PHASE_LABEL = {
   idle: "空闲",
   running: "处理中",
   paused: "已暂停",
-  waiting: "等待确认",
   stopping: "正在停止",
 };
 
-const ACTIVE_PHASES = new Set(["running", "paused", "waiting", "stopping"]);
+const ACTIVE_PHASES = new Set(["running", "paused", "stopping"]);
 
 /* ---------------- 基础工具 ---------------- */
 
@@ -561,7 +560,6 @@ function checkAssetFreshness() {
 
 async function boot() {
   checkAssetFreshness();
-  restoreOrderPref();    // 先恢复排序选择，再启动轮询，首次扫描就按对的顺序
   restoreLivePref();     // 即时预览开关（默认关闭）
   restoreAutoplaySecs(); // 自动播放的秒数（播放状态本身不恢复，避免一进页面就自动切）
   initImageZoom();
@@ -617,16 +615,6 @@ function applyConfig(cfg) {
   const remoteTag = $("remote-tag");
   if (remoteTag) remoteTag.classList.toggle("hidden", state.localClient);
 
-  // 处理模式
-  const modeSel = $("mode");
-  modeSel.innerHTML = "";
-  for (const m of cfg.modes || []) {
-    const o = document.createElement("option");
-    o.value = m;
-    o.textContent = m;
-    modeSel.appendChild(o);
-  }
-
   // 工作流
   const wfSel = $("workflow");
   wfSel.innerHTML = "";
@@ -639,9 +627,9 @@ function applyConfig(cfg) {
 
   applySettingsToUI(cfg.settings);
   state.settings = { ...cfg.settings };
+  applyDefaultOutputHints();
   applyWorkflowUI({ preferSaved: true });
   renderPresets("main");
-  if (state.semiToken) renderPresets("semi");
 
   // 浏览目标：输出模式直接跟输出文件夹；自定义模式用记住的路径
   updateBrowseUI();
@@ -662,7 +650,6 @@ function applySettingsToUI(s) {
   $("control-pool-folder").value = s.control_pool_folder || "";
   $("chk-control-pool").checked = s.control_pool_enabled !== false;
   $("prompt").value = s.prompt || "";
-  setSelectValue($("mode"), s.process_mode);
   // 工作流文件被删掉后服务端不再下发该选项，不要把失效的工作流名加回下拉框
   const wfSel = $("workflow");
   if ([...wfSel.options].some((o) => o.value === s.workflow)) {
@@ -675,7 +662,127 @@ function applySettingsToUI(s) {
   $("resolution").value = s.resolution != null ? s.resolution : 1536;
   $("chk-shuffle").checked = !!s.shuffle_order;
   $("start-index").value = s.start_index != null ? s.start_index : 0;
-  $("rail-mode-label").textContent = s.process_mode || "全自动模式";
+  renderFolderQueue(Array.isArray(s.folder_queue) ? s.folder_queue : []);
+}
+
+/* ---------------- 附加文件夹队列 ---------------- */
+
+function renderFolderQueue(list) {
+  if (Array.isArray(list)) {
+    const sig = JSON.stringify(list);
+    if (sig === state.folderQueueSig) return;
+    state.folderQueueSig = sig;
+    state.folderQueue = list;
+  }
+  const queue = Array.isArray(state.folderQueue) ? state.folderQueue : [];
+  const countEl = $("folder-queue-count");
+  if (countEl) countEl.textContent = queue.length ? `${queue.length} 个待处理` : "0 个待处理";
+  const box = $("folder-queue-list");
+  if (!box) return;
+  box.classList.toggle("hidden", !queue.length);
+  box.innerHTML = "";
+  queue.forEach((pair, i) => {
+    const item = document.createElement("div");
+    item.className = "fq-item";
+    const no = document.createElement("span");
+    no.className = "fq-no";
+    no.textContent = String(i + 1);
+    const paths = document.createElement("div");
+    paths.className = "fq-paths";
+    const pin = document.createElement("span");
+    pin.className = "fq-path mono";
+    pin.textContent = pair.input_folder || "";
+    pin.title = "输入：" + (pair.input_folder || "");
+    const arrow = document.createElement("span");
+    arrow.className = "fq-arrow";
+    arrow.textContent = "→";
+    const pout = document.createElement("span");
+    pout.className = "fq-path mono";
+    pout.textContent = pair.output_folder || "";
+    pout.title = "输出：" + (pair.output_folder || "");
+    paths.append(pin, arrow, pout);
+    const del = document.createElement("button");
+    del.className = "icon-btn tiny fq-del";
+    del.type = "button";
+    del.dataset.queueIndex = String(i);
+    del.title = "从队列移除";
+    del.setAttribute("aria-label", `移除队列第 ${i + 1} 项`);
+    del.innerHTML = '<svg class="ic"><use href="#i-x"/></svg>';
+    item.append(no, paths, del);
+    box.appendChild(item);
+  });
+}
+
+async function addFolderQueue() {
+  const inp = $("queue-in-folder").value.trim();
+  const out = $("queue-out-folder").value.trim();
+  if (!inp) return toast("请先填写要加入队列的输入文件夹", "warn");
+  const btn = $("btn-queue-add");
+  if (btn.disabled) return;
+  btn.disabled = true;
+  const old = btn.textContent;
+  btn.textContent = "加入中…";
+  try {
+    const d = await postJSON("/api/folder-queue/add", { input_folder: inp, output_folder: out });
+    if (!d.ok) return toast(d.error || "加入队列失败", "err", 5200);
+    renderFolderQueue(d.folder_queue || []);
+    if (state.lastStatus) state.lastStatus.folder_queue = d.folder_queue || [];
+    $("queue-in-folder").value = "";
+    $("queue-out-folder").value = "";
+    if (d.auto_started) {
+      toast(`已加入并自动开始处理：${inp}`, "ok", 4600);
+      pollStatusNow();
+    } else if (d.auto_error) {
+      toast(`已加入队列，但自动开始失败：${d.auto_error}`, "warn", 7000);
+    } else {
+      toast(`已加入队列（共 ${(d.folder_queue || []).length} 个待处理），当前文件夹跑完后自动接续`, "ok", 4200);
+    }
+    if (document.activeElement !== $("queue-out-folder")) $("queue-in-folder").focus();
+  } catch (e) {
+    toast("加入队列失败（连接中断）", "err", 5000);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = old;
+  }
+}
+
+async function removeFolderQueue(index) {
+  try {
+    const d = await postJSON("/api/folder-queue/remove", { index });
+    if (!d.ok) return toast(d.error || "移除失败", "err", 4200);
+    renderFolderQueue(d.folder_queue || []);
+    if (state.lastStatus) state.lastStatus.folder_queue = d.folder_queue || [];
+    toast("已从队列移除", "info", 2400);
+  } catch (e) {
+    toast("移除失败（连接中断）", "err", 4600);
+  }
+}
+
+/** 文件夹队列接续到下一组时，把界面上的当前输入/输出文件夹同步过去 */
+function syncActiveFolders(d) {
+  if (!d.running || d.priority_only || d.queued_batch) return;
+  const inp = String(d.input_folder || "").trim();
+  const out = String(d.output_folder || "").trim();
+  if (!inp || !out) return;
+  const changedIn = normalizeFolderPath(inp) !== normalizeFolderPath($("in-folder").value);
+  const changedOut = normalizeFolderPath(out) !== normalizeFolderPath($("out-folder").value);
+  if (!changedIn && !changedOut) return;
+  if (changedIn) $("in-folder").value = inp;
+  if (changedOut) $("out-folder").value = out;
+  if (state.settings) {
+    if (changedIn) state.settings.input_folder = inp;
+    if (changedOut) state.settings.output_folder = out;
+    state.settings.start_index = 0;
+    state.settings.resume_file = "";
+  }
+  $("start-index").value = 0;
+  clearTimeout(state.folderTimer);
+  refreshInputCount();
+  updateFolderHints();
+  updateBrowseUI();
+  if (changedOut && browseMode() === "output") applyBrowseTarget();
+  if (changedIn) toast(`已自动切换到下一个文件夹：${inp}`, "info", 4500);
+  else if (changedOut) toast(`已使用默认输出文件夹：${out}`, "info", 4200);
 }
 
 function setSelectValue(sel, value) {
@@ -794,7 +901,6 @@ function collectSettings() {
     resize_longest_edge: Math.round(clampNumber(parseFloat($("resize").value), 256, 8192, 2048)),
     resolution: Math.round(clampNumber(parseFloat($("resolution").value), 0, 4096, 1536)),
     shuffle_order: $("chk-shuffle").checked,
-    process_mode: $("mode").value || "全自动模式",
     start_index: Math.max(0, Math.floor(clampNumber(parseFloat($("start-index").value), 0, 999999, 0))),
   };
 }
@@ -867,6 +973,36 @@ async function onShuffleChanged() {
   updateNavFromCache();
 }
 
+/* ---------------- 默认输出目录与提示 ---------------- */
+
+function defaultOutputRoot() {
+  const root = state.config && typeof state.config.default_output_root === "string"
+    ? state.config.default_output_root : "";
+  return (root || "J:\\save\\现实\\test").replace(/[\\/]+$/, "");
+}
+
+function defaultOutputForInput(input) {
+  const p = normalizeFolderPath(input);
+  if (!p) return "";
+  const parts = p.split(/[\\/]+/).filter(Boolean);
+  const name = parts[parts.length - 1] || "";
+  if (!name || /^[A-Za-z]:$/.test(name)) return "";
+  return defaultOutputRoot() + "\\" + name;
+}
+
+function applyDefaultOutputHints() {
+  const root = defaultOutputRoot();
+  const outInp = $("out-folder");
+  if (outInp) outInp.placeholder = `留空默认 ${root}\\<输入文件夹同名>`;
+  const qOut = $("queue-out-folder");
+  if (qOut) qOut.placeholder = "输出文件夹（可留空，默认同上）";
+  const fqHint = $("fq-hint");
+  if (fqHint) {
+    fqHint.textContent = `可添加多组；前一组跑完自动接续下一组，运行中也能随时添加；输出留空默认 ${root}\\<输入文件夹同名>`;
+  }
+  updateFolderHints();
+}
+
 function updateFolderHints() {
   const s = state.settings || {};
   const count = s.input_count;
@@ -889,6 +1025,21 @@ function updateFolderHints() {
     hint.classList.remove("warn");
   }
 
+  // 输出文件夹留空时展示默认落点（<root>/<输入文件夹同名>）
+  const outHint = $("out-hint");
+  if (outHint) {
+    const outVal = $("out-folder").value.trim();
+    if (!outVal && folder) {
+      const def = defaultOutputForInput(folder);
+      outHint.textContent = def
+        ? `输出留空 → 默认写入 ${def}；目录内自动写入 task_info.json（启动时间、模型、提示词等，随参数实时更新）`
+        : "生成图与原图副本会分开放置";
+      outHint.classList.remove("warn");
+    } else {
+      outHint.textContent = "生成图与原图副本会分开放置；目录内自动写入 task_info.json（启动时间、模型、提示词等，随参数实时更新）";
+      outHint.classList.remove("warn");
+    }
+  }
   const startEl = $("start-hint");
   if (count > 0) {
     const idx = Number($("start-index").value) || 0;
@@ -910,7 +1061,6 @@ async function autoResumeIndex() {
   const input = $("in-folder").value.trim();
   const output = $("out-folder").value.trim();
   if (!input) return toast("请先选择输入文件夹", "warn");
-  if (!output) return toast("请先选择输出文件夹", "warn");
 
   state.autoResumeBusy = true;
   const btn = $("btn-auto-resume");
@@ -989,25 +1139,35 @@ async function refreshInputCount() {
 
 async function startRun() {
   if (state.startPending) return;
-  if (state.phase !== "idle") return;
+  const cur = state.lastStatus || {};
+  // 仅插队重生成运行期间（且还没排上批量任务）允许点开始：排队等重生成结束
+  const queueBehindPriority = !!(cur.running && cur.priority_only
+    && !cur.queued_batch && cur.phase !== "stopping");
+  if (state.phase !== "idle" && !queueBehindPriority) return;
   const s = collectSettings();
-  if (!s.input_folder) return toast("请先选择输入文件夹", "err");
-  if (!s.output_folder) return toast("请先选择输出文件夹", "err");
+  const pendingQueue = Array.isArray(cur.folder_queue) ? cur.folder_queue.length
+    : (Array.isArray(state.settings && state.settings.folder_queue)
+      ? state.settings.folder_queue.length : 0);
+  if (!s.input_folder && !pendingQueue) return toast("请先选择输入文件夹", "err");
 
   state.startPending = true;
   $("btn-start").disabled = true;
   $("btn-start").textContent = "正在启动…";
+  let started = false;
   try {
     const d = await postJSON("/api/run/start", { settings: s });
     if (!d.ok) {
       toast(d.error || "启动失败", "err", 6500);
       return;
     }
-    // 排序勾选框完全由用户控制，开始处理也不替用户改。
-    // 清掉最新组快照，让下一轮轮询把新出现的组补进抽屉列表（不跳位置）。
-    state.lastPairKey = "";
-    state.semiToken = null;
-    toast("已开始处理", "ok");
+    started = true;
+    if (d.queued) {
+      toast("已排队：插队重生成结束后自动开始批量处理", "info", 5200);
+    } else {
+      // 清掉最新组快照，让下一轮轮询把新出现的组补进抽屉列表（不跳位置）。
+      state.lastPairKey = "";
+      toast("已开始处理", "ok");
+    }
     // 输出模式：开始处理时把浏览目标对齐到这次的输出文件夹；
     // 自定义模式不动，继续看用户指定的那个文件夹。
     if (s.output_folder) {
@@ -1021,9 +1181,14 @@ async function startRun() {
     toast("启动请求失败，请检查服务端连接", "err", 6000);
   } finally {
     state.startPending = false;
-    if (!state.lastStatus || state.lastStatus.phase === "idle") {
-      $("btn-start").disabled = false;
-      $("btn-start").textContent = "▶ 开始处理";
+    if (!started) {
+      if (state.lastStatus) {
+        updateRunCard(state.lastStatus);
+        syncControls(state.lastStatus);
+      } else {
+        $("btn-start").disabled = false;
+        $("btn-start").textContent = "▶ 开始处理";
+      }
     }
   }
 }
@@ -1059,7 +1224,11 @@ async function resumeRun() {
 }
 
 async function stopRun() {
-  if (!window.confirm("确定停止处理吗？\n当前图片会中断，断点会保留，下次可从同一张继续。")) {
+  const queued = !!(state.lastStatus && state.lastStatus.queued_batch);
+  const msg = queued
+    ? "确定停止处理吗？\n当前图片会中断，排队中的批量任务也会取消；断点会保留，下次可从同一张继续。"
+    : "确定停止处理吗？\n当前图片会中断，断点会保留，下次可从同一张继续。";
+  if (!window.confirm(msg)) {
     return;
   }
   try {
@@ -1094,8 +1263,7 @@ async function pollStatus() {
       clearLogDisplay();
       d = await getJSON("/api/status?since=0", 12000);
       // 重启期间加载失败的图片不会自己恢复，这里统一重试并刷新预览
-      retryFailedImages(["img-input", "img-output", "semi-img-in",
-                         "semi-img-out", "semi-next-img", "lightbox-img"]);
+      retryFailedImages(["img-input", "img-output", "lightbox-img"]);
       refreshPairState(true);
     } else if (state.serverEpoch == null) {
       state.serverEpoch = d.server_epoch;
@@ -1118,6 +1286,7 @@ async function pollStatus() {
 
 function handleStatus(d) {
   const prev = state.prevPhase;
+  const wasQueued = !!(state.lastStatus && state.lastStatus.queued_batch);
   state.lastStatus = d;
   state.phase = d.phase;
   state.prevPhase = d.phase;
@@ -1126,6 +1295,8 @@ function handleStatus(d) {
   state.logSeq = Number(d.last_seq) || state.logSeq;
 
   updatePhaseUI(d);
+  syncActiveFolders(d);
+  if (Array.isArray(d.folder_queue)) renderFolderQueue(d.folder_queue);
   updateRunCard(d);
   updateDock(d);
   updatePriorityBar(d);
@@ -1136,18 +1307,13 @@ function handleStatus(d) {
   if (ACTIVE_PHASES.has(prev) && d.phase === "idle") {
     onRunFinished(d);
   }
-
-  if (d.waiting_semi && d.semi) {
-    if (state.semiToken === d.semi.token) {
-      // 已经打开，保留用户正在编辑的提示词
-    } else if (state.suppressSemiToken === d.semi.token) {
-      // 本次决定已提交，等后台把 waiting_semi 清掉，避免弹窗重开
-    } else {
-      openSemi(d);
+  // 排队状态变化提示：重生成结束后排队批量任务自动接手 / 被取消
+  if (wasQueued && !d.queued_batch) {
+    if (d.running && !d.priority_only) {
+      toast("排队的批量任务已自动开始处理", "ok", 4200);
+    } else if (!d.running) {
+      toast("排队中的批量任务已取消", "warn", 4200);
     }
-  } else if (!d.waiting_semi) {
-    state.suppressSemiToken = null;
-    if (state.semiToken) closeSemi();
   }
 }
 
@@ -1196,7 +1362,6 @@ function updatePhaseUI(d) {
   document.body.dataset.phase = phase;
   const cmp = $("compare");
   cmp.classList.toggle("running", phase === "running");
-  cmp.classList.toggle("waiting", phase === "waiting");
   cmp.classList.toggle("stopping", phase === "stopping");
 }
 
@@ -1236,6 +1401,7 @@ function updateRunCard(d) {
   const prioActive = d.priority_active;
   const prioCount = Array.isArray(d.priority) ? d.priority.length : 0;
   const prioritySession = !!prioActive || !!d.priority_only;
+  const queuedBatch = !!d.queued_batch;
   // 本次服务进程还没跑过任务时，用持久化的上次运行摘要填充进度；
   // 插队运行有自己的摘要，不借用主批次的历史进度
   const hist = (total || prioritySession) ? null : idleHistory(d);
@@ -1252,7 +1418,7 @@ function updateRunCard(d) {
         : "—");
 
   const bar = $("rail-progress");
-  if (phase === "waiting" || phase === "paused") bar.className = "progress " + phase;
+  if (phase === "paused") bar.className = "progress " + phase;
   else if (phase === "stopping") bar.className = "progress stopping";
   else if (phase === "running") bar.className = "progress running";
   else if (phase === "idle" && d.completed) {
@@ -1278,8 +1444,6 @@ function updateRunCard(d) {
       text = prioActive
         ? `${Math.min(index + 1, total)}/${total} · 插队重生成 ${prioActive.name}`
         : `${Math.min(index + 1, total)}/${total} · ${d.current_file || ""}`;
-    } else if (phase === "waiting") {
-      text = `等待确认 · ${Math.min(index + 1, total)}/${total}`;
     } else if (phase === "paused") {
       text = `已暂停 · ${Math.min(index + 1, total)}/${total}`;
     } else if (phase === "stopping") {
@@ -1289,9 +1453,13 @@ function updateRunCard(d) {
       if (prioCount) text += ` · 待执行 ${prioCount} 张`;
     }
   } else if (prioActive) {
-    text = `插队重生成 · ${prioActive.name}`;
+    text = `插队重生成 · ${prioActive.name}`
+      + (queuedBatch ? " · 批量已排队" : "");
   } else if (prioCount) {
-    text = `待执行 ${prioCount} 张 · ${phase === "running" ? "准备中" : "等待开始"}`;
+    text = `待执行 ${prioCount} 张 · ${phase === "running" ? "准备中" : "等待开始"}`
+      + (queuedBatch ? " · 批量已排队" : "");
+  } else if (queuedBatch) {
+    text = `批量任务已排队 · 共 ${queuedBatch.total} 张`;
   } else if (d.priority_only && d.last_summary) {
     text = d.last_summary;
   } else if (hist) {
@@ -1299,6 +1467,8 @@ function updateRunCard(d) {
       ? `上次完成：共 ${hist.total} 张`
       : `上次进度 ${hist.done}/${hist.total} · 下次从第 ${hist.done + 1} 张继续`;
   }
+  const fqCount = Array.isArray(d.folder_queue) ? d.folder_queue.length : 0;
+  if (fqCount > 0 && !queuedBatch) text += ` · 队列 ${fqCount} 个文件夹`;
   $("rail-progress-text").textContent = text;
   $("rail-progress-text").title = (hist && hist.finishedAt)
     ? `${text} · ${fmtTime(hist.finishedAt)}`
@@ -1306,16 +1476,25 @@ function updateRunCard(d) {
   updateElapsed(d);
 
   const startBtn = $("btn-start");
+  const priorityOnlyRun = !!d.priority_only && !!d.running;
   if (state.startPending) {
     startBtn.textContent = "正在启动…";
+    startBtn.title = "";
+  } else if (queuedBatch) {
+    startBtn.textContent = "● 批量已排队";
+    startBtn.title = "插队重生成结束后会自动开始排队中的批量任务；点停止可取消";
   } else if (phase === "idle") {
     startBtn.textContent = "▶ 开始处理";
-  } else if (phase === "waiting") {
-    startBtn.textContent = "等待确认…";
+    startBtn.title = "";
   } else if (phase === "stopping") {
     startBtn.textContent = "正在停止…";
+    startBtn.title = "";
+  } else if (priorityOnlyRun) {
+    startBtn.textContent = "▶ 开始处理（排队）";
+    startBtn.title = "当前正在插队重生成：点击后批量任务排队，等重生成结束自动开始";
   } else {
     startBtn.textContent = "● 处理中";
+    startBtn.title = "";
   }
 }
 
@@ -1394,21 +1573,23 @@ function updateDock(d) {
   const prioActive = d.priority_active;
   const prioCount = Array.isArray(d.priority) ? d.priority.length : 0;
   const prioritySession = !!prioActive || !!d.priority_only;
+  const queuedBatch = !!d.queued_batch;
   const hist = (total || prioritySession) ? null : idleHistory(d);
   let text = "准备就绪";
   if (total) {
     if (phase === "idle") {
       text = d.last_summary || (d.completed ? "全部完成" : "准备就绪");
       if (prioCount) text += ` · 待执行 ${prioCount} 张`;
-    } else if (phase === "waiting") text = `待确认 · ${Math.min(d.index + 1, total)}/${total}`;
-    else if (phase === "paused") text = `已暂停 · ${Math.min(d.index + 1, total)}/${total}`;
+    } else if (phase === "paused") text = `已暂停 · ${Math.min(d.index + 1, total)}/${total}`;
     else if (phase === "stopping") text = "正在停止…";
     else if (prioActive) text = `插队 · ${prioActive.name}`;
     else text = `${Math.min(d.index + 1, total)}/${total} · ${d.current_file || ""}`;
   } else if (prioActive) {
-    text = `插队 · ${prioActive.name}`;
+    text = `插队 · ${prioActive.name}` + (queuedBatch ? " · 批量已排队" : "");
   } else if (prioCount) {
-    text = `待执行 ${prioCount} 张`;
+    text = `待执行 ${prioCount} 张` + (queuedBatch ? " · 批量已排队" : "");
+  } else if (queuedBatch) {
+    text = `批量已排队 · ${queuedBatch.total} 张`;
   } else if (d.priority_only && d.last_summary) {
     text = d.last_summary;
   } else if (hist) {
@@ -1425,17 +1606,25 @@ function updateDock(d) {
   $("dock-fill").style.width = pct + "%";
 
   const btn = $("dock-action");
-  if (phase === "running") { btn.textContent = "暂停"; btn.disabled = false; }
+  const priorityOnlyRun = !!d.priority_only && !!d.running;
+  if (queuedBatch && phase !== "stopping") { btn.textContent = "已排队"; btn.disabled = true; }
+  else if (priorityOnlyRun && !d.stopping) { btn.textContent = "开始"; btn.disabled = false; }
+  else if (phase === "running") { btn.textContent = "暂停"; btn.disabled = false; }
   else if (phase === "paused") { btn.textContent = "继续"; btn.disabled = false; }
-  else if (phase === "waiting") { btn.textContent = "待确认"; btn.disabled = true; }
   else if (phase === "stopping") { btn.textContent = "停止中"; btn.disabled = true; }
   else { btn.textContent = "开始"; btn.disabled = false; }
 }
 
 function syncControls(d) {
-  const locked = d.running;
+  const active = !!d.running;
+  const priorityOnly = active && !!d.priority_only;
+  const queuedBatch = !!d.queued_batch;
+  // 仅插队重生成运行期间（尚未排队批量任务、也不在停止中）照常解锁批量参数，
+  // 方便边等重生成边配好批量任务并点「开始处理」排队
+  const priorityConfigurable = priorityOnly && !queuedBatch && !d.stopping;
+  const locked = active && !priorityConfigurable;
   for (const id of ["in-folder", "out-folder", "comfy-input-folder",
-    "control-pool-folder", "mode", "workflow", "start-index", "chk-shuffle",
+    "control-pool-folder", "workflow", "start-index", "chk-shuffle",
     "chk-control-pool"]) {
     $(id).disabled = locked;
   }
@@ -1443,15 +1632,14 @@ function syncControls(d) {
     b.disabled = locked;
   });
   $("btn-auto-resume").disabled = locked || !!state.autoResumeBusy;
-  $("btn-reload").disabled = locked;
+  $("btn-reload").disabled = active;
   $("btn-start").disabled = locked || state.startPending;
-  $("btn-pause").disabled = !locked || d.paused || d.waiting_semi || d.stopping;
+  $("btn-pause").disabled = !active || d.paused || d.stopping;
   // 只有暂停态展示「继续」；其它状态直接隐藏，不占位也不留一个灰掉的按钮
-  const canResume = !!locked && !!d.paused && !d.stopping;
+  const canResume = active && !!d.paused && !d.stopping;
   $("btn-resume").disabled = !canResume;
   $("btn-resume").classList.toggle("hidden", !canResume);
-  $("btn-stop").disabled = !locked || d.stopping;
-  $("rail-mode-label").textContent = $("mode").value || "全自动模式";
+  $("btn-stop").disabled = !active || d.stopping;
   updateRequeueButton();
 }
 
@@ -1466,8 +1654,7 @@ function setNet(ok) {
   if (ok && !was) {
     // 服务恢复后刷新当前预览并重试失败图片，避免停留在失败占位直到手动刷新
     refreshPairState(true);
-    retryFailedImages(["semi-img-in", "semi-img-out",
-                       "semi-next-img", "lightbox-img"]);
+    retryFailedImages(["img-input", "img-output", "lightbox-img"]);
   }
 }
 
@@ -1558,8 +1745,8 @@ async function refreshPairState(force = false) {
     }
     state.pairState = d;
     updateStageInfo(d);
-    // 排序模式（时间序 / 固定序）只决定列表与上下切图的顺序；
-    // 两种模式都不会自动跟随或跳到最新——只有用户主动点「刷新」按钮才跳。
+    // 列表始终按生成顺序；自动刷新不会跟随或跳到最新——
+    // 只有用户主动点「刷新」按钮才跳。
     const latest = d.latest;
     let latestChanged = false;
     if (latest) {
@@ -1576,7 +1763,8 @@ async function refreshPairState(force = false) {
     }
 
     // 即时预览（开关开启）：最新一张有变化时，把画面覆盖成它，
-    // 但导航坐标仍停在原先看的那张——按 ↑↓ 还是从旧坐标的相邻切。
+    // 导航坐标仍停在原先看的那张，同时把新图插到当前预览图后面
+    // （showLatestOverlay 记录插入位置），按 ↑↓ 从旧坐标切的下一张就是它。
     // 自动播放期间不生效：正在按顺序一张张看，不能被新图反复插进来打乱。
     if (state.livePreview && !state.autoplay.on && latestChanged && latest
         && state.viewing && state.viewing.name !== latest.name
@@ -1604,7 +1792,11 @@ async function refreshPairState(force = false) {
       // 正在看的那一组被重新生成（mtime 变化）或强制刷新：原地更新内容，
       // 浏览位置绝不被拉走——刷新 ≠ 跳最新
       if (force || pairStateKey(d.view_pair) !== pairStateKey(state.viewing)) {
+        const prevViewing = state.viewing;
         cachePairRecord(d.view_pair);
+        // 当前组被重生成：新生成图写入 target。若正「只看原图」，
+        // 生成图那侧是隐藏的，画面看起来毫无变化，自动切到只看生成图。
+        if (targetUpdated(prevViewing, d.view_pair)) revealGeneratedOutput();
         // 正在显示的是「即时预览覆盖的最新图」时，刷新内容不能把导航坐标挪到最新
         renderPair(d.view_pair, { flash: true, keepAnchor: !!state.overlayName });
         listDirty = true;
@@ -1665,8 +1857,8 @@ async function refreshPairState(force = false) {
       }
     }
 
-    // 抽屉打开时按需重排：重生成不会再改变顺序，只有新出现的对比组
-    // 会追加到末尾；正在拖拽列表时先记下来，松手后一次性补上
+    // 抽屉打开时按需重排：列表始终是生成顺序（新的在末尾，重生成的会
+    // 按新时间排到末尾）；正在拖拽列表时先记下来，松手后一次性补上
     if (listDirty && state.drawerOpen) {
       const pairs = await ensurePairs(true);
       if (jobNow !== state.viewer.job || !state.drawerOpen) return;
@@ -1755,12 +1947,7 @@ function cachePairRecord(pair) {
   if (!state.pairs || state.pairsJob !== state.viewer.job) return;
   const i = state.pairs.findIndex((p) => p.name === pair.name);
   if (i >= 0) state.pairs[i] = pair;
-  // 原始（固定）顺序那份也要同步，否则切回哈希序会拿到旧记录
-  if (Array.isArray(state.pairsRaw)) {
-    const j = state.pairsRaw.findIndex((p) => p.name === pair.name);
-    if (j >= 0) state.pairsRaw[j] = pair;
-  }
-  // 顺序也可能变了，下次翻页时重新拉一遍完整列表
+  // 生成时间可能变了（重生成），下次翻页时重新拉一遍完整列表并排回生成顺序
   state.pairsAt = 0;
 }
 
@@ -1787,17 +1974,16 @@ function updateStageInfo(d) {
   $("pair-badge").textContent = String(count);
 
   const now = new Date();
-  const orderText = state.timeOrder ? "按生成时间" : "按固定顺序";
   const liveText = state.livePreview
     ? (state.autoplay.on ? " · 即时预览暂停（播放中）"
-      : (state.overlayName ? " · 即时预览：覆盖显示最新（坐标未动）" : " · 即时预览"))
+      : (state.overlayName ? " · 即时预览：覆盖最新（插在当前图后）" : " · 即时预览"))
     : "";
   const playText = state.autoplay.on
     ? ` · 自动播放 ${state.autoplay.secs}s（剩余 ${autoplayRemaining()}s · Esc 停止 · 删除已屏蔽）`
     : "";
   const delText = state.autoplay.on ? "" : " · Backspace 删除（弹窗确认）";
   $("status-bar").textContent = (job
-    ? `${text} · 排序 ${orderText}${liveText}${playText} · 扫描 ${fmtClock(now)} · ↑↓ 切换 · 空格 重生成 · Tab 沉浸/全屏${delText}`
+    ? `${text} · 生成顺序${liveText}${playText} · 扫描 ${fmtClock(now)} · ↑↓ 切换 · 空格 重生成 · Tab 沉浸/全屏${delText}`
     : "先在左侧选择输出文件夹，或指定一个包含 control/ 与 target/ 的目录")
     + (local ? "" : " · 远程访问（图片经转发链路传输）");
 }
@@ -1826,18 +2012,25 @@ function renderPair(pair, { flash = true, keepAnchor = false } = {}) {
   if (flash) flashCompare();
 }
 
-/** 即时预览：把最新一张覆盖显示到当前画面，导航坐标保持不动。
- *  之后按 ↑↓ / 点抽屉仍从旧坐标继续切，覆盖自然结束。 */
+/** 即时预览：把最新一张覆盖显示到当前画面，导航坐标保持不动；
+ *  同时把这一组插到「当前屏幕上这张」之后（列表与 ↑↓ 顺序），
+ *  之后按 ↑↓ 从旧坐标切时，下一张就是新图。 */
 async function showLatestOverlay(pair) {
+  const afterPair = state.viewing;   // 覆盖前的当前预览图（插入锚点）
+  // 正在「只看原图」时生成图一侧被隐藏，即时预览的新图会完全看不见，
+  // 画面像卡住一样；自动切到「只看生成图」把新图露出来。
+  revealGeneratedOutput();
   if (!state.anchor || state.anchor.name === pair.name) {
     // 没有旧坐标（或本来就在看最新）：按普通切图处理
     renderPair(pair, { flash: true });
     return;
   }
+  pinAfterPreview(pair, afterPair);
   state.overlayName = pair.name;
   cachePairRecord(pair);
   renderPair(pair, { flash: true, keepAnchor: true });
-  // 列表缓存也要跟上，否则按 ↑↓ 时列表里还没有刚出现的这组
+  // 列表缓存也要跟上（applyLivePins 会把新组排在当前预览图后面），
+  // 否则按 ↑↓ 时列表里还没有刚出现的这组
   await ensurePairs(true);
   if (state.drawerOpen) renderPairList(state.pairs || []);
   updateNavFromCache();
@@ -1944,7 +2137,7 @@ function updateRequeueButton() {
       : `将「${pair.name}」的原图加入待执行列表，重新生成并覆盖对应生成图（插队为下一张）；快捷键：空格`;
 }
 
-async function requeueCurrent(pair = state.viewing) {
+async function requeueCurrent(pair = state.viewing, promptOverride = "") {
   if (state.requeuePending) return;
   if (!state.viewer.job) return toast("请先选择对比图目录", "warn");
   if (!pair) return toast("当前没有可重新生成的对比组", "warn");
@@ -1954,16 +2147,21 @@ async function requeueCurrent(pair = state.viewing) {
   state.requeuePending = true;
   updateRequeueButton();
   try {
-    const d = await postJSON("/api/requeue", {
+    const payload = {
       job: state.viewer.job,
       name: pair.name,
       control_name: pair.control_name || "",
       from_input: !!pair.control_from_input,
       settings: collectSettings(),
-    });
+    };
+    // 弹窗里改过的提示词只随这一条任务提交，不写回右侧参数
+    const override = String(promptOverride || "").trim();
+    if (override) payload.prompt = override;
+    const d = await postJSON("/api/requeue", payload);
     if (!d.ok) return toast(d.error || "加入待执行失败", "err", 6500);
     // 服务端发现已有这张的任务时返回 duplicate，不新增，只用 warn 提示
-    toast(d.message || `已加入待执行：${pair.name}`,
+    const suffix = !d.duplicate && override ? " · 本次使用修改后的提示词" : "";
+    toast((d.message || `已加入待执行：${pair.name}`) + suffix,
       d.duplicate ? "warn" : "ok", 5200);
     state.prioritySig = "";
     pollStatusNow();
@@ -1991,6 +2189,12 @@ function openRequeueConfirm(pair) {
   state.reqAsk = pair;
   state.reqFocus = document.activeElement;
   $("req-name").textContent = pair.name;
+  // 预填当前提示词作为基准：不修改就跟随右侧参数；改过才只对本张生效
+  const basePrompt = ($("prompt") && $("prompt").value) || "";
+  state.reqPromptBase = basePrompt;
+  $("req-prompt").value = basePrompt;
+  if ($("req-preset-new")) $("req-preset-new").value = "";
+  renderPresets("req");
   // 缩略图与删除确认框同源，核对时能直接看清是哪两张
   setDelThumb($("req-img-control"), pair.control_name
     ? thumbURL(state.viewer.job, "control", pair.control_name, pair.control_mtime, 360)
@@ -2009,6 +2213,7 @@ function openRequeueConfirm(pair) {
 function closeRequeueConfirm() {
   if (!state.reqAsk) return;
   state.reqAsk = null;
+  state.reqPromptBase = "";
   $("req-modal").classList.add("hidden");
   updateScrim();
   const back = state.reqFocus;
@@ -2022,8 +2227,12 @@ function closeRequeueConfirm() {
 function confirmRequeuePrompt() {
   const pair = state.reqAsk;
   if (!pair) return;
+  const typed = String(($("req-prompt") && $("req-prompt").value) || "").trim();
+  const base = String(state.reqPromptBase || "").trim();
+  // 留空或与当前提示词一致：视为未修改，沿用执行时的当前提示词
+  const override = typed && typed !== base ? typed : "";
   closeRequeueConfirm();
-  requeueCurrent(pair);
+  requeueCurrent(pair, override);
 }
 
 /** 空格触发重生成前的可用性判断（与按钮 disabled 条件一致） */
@@ -2040,8 +2249,12 @@ function requeueBlockedReason() {
 }
 
 function prioritySignature(items, active) {
-  const parts = [active ? `a${active.id}:${active.name}` : "a"];
-  for (const it of items) parts.push(`${it.id}:${it.name}`);
+  const parts = [active
+    ? `a${active.id}:${active.name}:${active.prompt ? "p" : ""}`
+    : "a"];
+  for (const it of items) {
+    parts.push(`${it.id}:${it.name}:${it.prompt ? "p" : ""}`);
+  }
   return parts.join("|");
 }
 
@@ -2084,15 +2297,30 @@ function updatePriorityBar(d) {
     name.className = "pname";
     name.textContent = active.name;
     chip.append("生成中 · ", name);
+    if (active.prompt) {
+      const mark = document.createElement("span");
+      mark.className = "pnote";
+      mark.textContent = "改词";
+      mark.title = "本次任务使用了单独修改的提示词";
+      chip.appendChild(mark);
+    }
     box.appendChild(chip);
   }
   for (const it of items) {
     const chip = document.createElement("span");
     chip.className = "priority-chip";
-    chip.title = `待执行：${it.name}\n${it.job || ""}`;
+    chip.title = `待执行：${it.name}\n${it.job || ""}`
+      + (it.prompt ? `\n本次提示词：${it.prompt}` : "");
     const name = document.createElement("span");
     name.className = "pname";
     name.textContent = it.name;
+    if (it.prompt) {
+      const mark = document.createElement("span");
+      mark.className = "pnote";
+      mark.textContent = "改词";
+      mark.title = "本次任务使用了单独修改的提示词";
+      chip.appendChild(mark);
+    }
     const del = document.createElement("button");
     del.type = "button";
     del.className = "prio-del";
@@ -2146,12 +2374,9 @@ function pairTimeValue(p) {
   return p.target_mtime || p.max_mtime || p.control_mtime || 0;
 }
 
-/** 按当前模式给对比组排序：
- *  勾选「按生成时间」→ 按生成时间（新生成的排最后）
- *  未勾选            → 服务端给的固定浏览顺序（pair_order，只增不删） */
-function sortPairsByMode(list) {
+/** 生成顺序：完全按生成时间（target 旧→新，同时间按文件名），没有其它排序模式 */
+function generationOrder(list) {
   const arr = Array.isArray(list) ? list.slice() : [];
-  if (!state.timeOrder) return arr;
   arr.sort((a, b) => {
     const d = pairTimeValue(a) - pairTimeValue(b);
     if (d) return d;
@@ -2160,6 +2385,44 @@ function sortPairsByMode(list) {
     return an < bn ? -1 : an > bn ? 1 : 0;
   });
   return arr;
+}
+
+/** 在生成顺序的基础上套用即时预览的插入位置：
+ *  即时预览期间新生成的组排在当时「当前预览图」的后面，
+ *  多次生成按出现先后依次接上（G1 后是 G2）；锚点被删就退回生成顺序末尾。 */
+function applyLivePins(list) {
+  const arr = generationOrder(list);
+  if (!state.livePreview || !state.livePins.length) return arr;
+  const names = new Set(arr.map((p) => p.name));
+  state.livePins = state.livePins.filter((pin) => names.has(pin.name));
+  for (const pin of state.livePins) {
+    const i = arr.findIndex((p) => p.name === pin.name);
+    if (i < 0) continue;
+    const [item] = arr.splice(i, 1);
+    const at = (pin.after && pin.after !== pin.name)
+      ? arr.findIndex((p) => p.name === pin.after) : -1;
+    if (at < 0) arr.push(item);
+    else arr.splice(at + 1, 0, item);
+  }
+  return arr;
+}
+
+/** 即时预览出现新图时，记下它插在当前预览图之后（同一组被重生成则以最新位置为准） */
+function pinAfterPreview(pair, afterPair) {
+  if (!state.livePreview || !pair || !afterPair || pair.name === afterPair.name) return;
+  state.livePins = state.livePins.filter((pin) => pin.name !== pair.name);
+  state.livePins.push({ name: pair.name, after: afterPair.name });
+}
+
+/** 清掉即时预览的插入位置，恢复纯生成顺序（关闭开关 / 切换目录时用） */
+function clearLivePins() {
+  const had = state.livePins.length > 0;
+  state.livePins = [];
+  if (!had || !state.pairs) return;
+  state.pairs = applyLivePins(state.pairs);
+  state.pairsAt = 0;
+  if (state.drawerOpen) renderPairList(state.pairs);
+  updateNavFromCache();
 }
 
 async function ensurePairs(force = false) {
@@ -2172,8 +2435,7 @@ async function ensurePairs(force = false) {
   try {
     const d = await getJSON("/api/pairs?job=" + encodeURIComponent(state.viewer.job));
     if (jobNow !== state.viewer.job) return state.pairs || [];
-    state.pairsRaw = d.pairs || [];
-    state.pairs = sortPairsByMode(state.pairsRaw);
+    state.pairs = applyLivePins(d.pairs || []);
     state.pairsJob = state.viewer.job;
     state.pairsAt = now;
     $("drawer-count").textContent = String(state.pairs.length);
@@ -2219,7 +2481,7 @@ function navBase() {
   return (state.overlayName && state.anchor) ? state.anchor : state.viewing;
 }
 
-/** 按生成时间取列表里最新的一组（两种排序都适用） */
+/** 按生成时间取列表里最新的一组 */
 function latestOf(pairs) {
   let best = null;
   for (const p of (pairs || [])) {
@@ -2260,7 +2522,7 @@ async function jumpToLatest() {
     updateNavButtons([], -1);
     return null;
   }
-  // 不依赖当前排序：直接在原始顺序里按生成时间取最大的一张
+  // 直接按生成时间取最大的一张（不依赖列表里的插入位置）
   let latest = pairs[0];
   for (const p of pairs) {
     if (pairTimeValue(p) >= pairTimeValue(latest)) latest = p;
@@ -2296,51 +2558,11 @@ async function navigate(offset) {
   idx = Math.max(0, Math.min(pairs.length - 1, idx + offset));
   // renderPair 默认会把坐标同步为新图，覆盖显示随之结束
   renderPair(pairs[idx]);
-  // 切图不改变排序勾选框：它只负责列表口径，由用户自己点选
   updateNavFromCache();
   restartAutoplayIfOn();   // 手动切图后倒计时重新起算
 }
 
-/** 「按生成时间」勾选框：只由用户点选改变（切图/删除/开始处理都不动它）。
- *  勾选 → 列表按生成时间排序；取消 → 固定（哈希）浏览顺序。
- *  它只切换列表与上下切图的顺序，不会跳到最新一张。 */
-// key 沿用旧名，老用户的已保存选择可以直接继承
-const ORDER_PREF_KEY = "a2r_follow_order";
-
-/** 记住用户的选择，下次打开页面沿用 */
-function saveOrderPref() {
-  try { localStorage.setItem(ORDER_PREF_KEY, state.timeOrder ? "1" : "0"); } catch (e) { /* ignore */ }
-}
-
-function restoreOrderPref() {
-  let saved = null;
-  try { saved = localStorage.getItem(ORDER_PREF_KEY); } catch (e) { /* ignore */ }
-  // 没存过就默认按生成时间（和以前一致）
-  const on = saved === null ? true : saved === "1";
-  state.timeOrder = on;
-  $("chk-follow").checked = on;
-}
-
-function setOrderMode(on) {
-  const next = !!on;
-  const changed = state.timeOrder !== next;
-  state.timeOrder = next;
-  $("chk-follow").checked = next;
-  if (!changed) return;
-  saveOrderPref();
-  // 排序依据跟着切：用服务端原始顺序重排，不必重新扫描目录；
-  // 当前在看哪一组保持不变（只是它在列表里的位置变了）
-  if (state.pairs && state.pairsJob === state.viewer.job) {
-    const raw = (Array.isArray(state.pairsRaw) && state.pairsRaw.length)
-      ? state.pairsRaw : state.pairs;
-    state.pairs = sortPairsByMode(raw);
-    if (state.drawerOpen) renderPairList(state.pairs);
-    updateNavFromCache();
-  }
-  if (state.pairState) updateStageInfo(state.pairState);
-}
-
-/* ---------------- 即时预览（覆盖显示最新一张，坐标不动） ---------------- */
+/* ---------------- 即时预览（覆盖显示最新一张，插在当前预览图之后） ---------------- */
 
 const LIVE_PREF_KEY = "a2r_live_preview";
 
@@ -2356,7 +2578,7 @@ function restoreLivePref() {
   updateLiveButton();
 }
 
-/** 工具栏上的开关状态（样式用，和排序勾选框同一套 switch 外观） */
+/** 工具栏上的开关状态（样式用） */
 function updateLiveButton() {
   const el = $("chk-live");
   if (!el) return;
@@ -2370,7 +2592,7 @@ function updateLiveButton() {
     label.classList.toggle("live-paused", playing);
     label.title = playing
       ? "自动播放期间即时预览不生效（已暂停），停止播放后按原来的设置恢复"
-      : "即时预览：开启后，新图生成时直接把最新一张覆盖显示在当前画面，但不会改变浏览坐标——按 ↑↓ 仍然从原先看的那张的上一张/下一张继续切，点抽屉或 ↻ 才会真正移动位置。选择会被记住";
+      : "即时预览：开启后，新图生成时立刻覆盖显示在当前画面，并把这一组插在当前预览图之后（按 ↑↓ 从原位置继续切，下一张就是新图）；关闭或刷新页面后恢复纯生成顺序。选择会被记住";
   }
 }
 
@@ -2381,16 +2603,24 @@ function setLivePreview(on) {
   updateLiveButton();
   if (!changed) return;
   saveLivePref();
-  // 关闭时如果正覆盖着最新图：保留画面，把坐标挪到看得见的这张，
-  // 否则之后按 ↑↓ 还会从看不见的旧坐标算起，容易发懵
-  if (!next && state.overlayName) {
-    state.anchor = state.viewing;
-    state.overlayName = "";
+  if (!next) {
+    // 关闭时如果正覆盖着最新图：保留画面，把坐标挪到看得见的这张，
+    // 否则之后按 ↑↓ 还会从看不见的旧坐标算起，容易发懵
+    if (state.overlayName) {
+      state.anchor = state.viewing;
+      state.overlayName = "";
+    }
+    // 关掉即时预览：清掉插队位置，列表回到纯生成顺序
+    clearLivePins();
+    if (state.pairs) state.pairs = generationOrder(state.pairs);
     updateNavFromCache();
     if (state.drawerOpen) renderPairList(state.pairs || []);
+  } else {
+    // 新开启：从纯生成顺序开始，之后生成的新图才插到当前预览图后面
+    state.livePins = [];
   }
-  if (!next) toast("已关闭即时预览：新图不再自动覆盖当前画面", "warn", 2600);
-  else toast("已开启即时预览：新图会覆盖显示，但上下键仍按原位置切换", "ok", 3000);
+  if (!next) toast("已关闭即时预览：恢复生成顺序，新图不再覆盖当前画面", "warn", 2600);
+  else toast("已开启即时预览：新图覆盖显示，并插在当前预览图之后", "ok", 3000);
   if (state.pairState) updateStageInfo(state.pairState);
 }
 
@@ -2429,10 +2659,10 @@ function autoplayRemaining() {
   return Math.max(0, Math.ceil((state.autoplay.deadline - Date.now()) / 1000));
 }
 
-/** 这一拍该不该跳：弹窗、目录弹窗、全屏预览、半自动确认打开时先让一让 */
+/** 这一拍该不该跳：弹窗、目录弹窗、全屏预览打开时先让一让 */
 function isAutoplayBlocked() {
   return !!(state.delAsk || state.reqAsk || state.dirOpen || state.lightboxOpen
-    || state.semiToken || document.hidden);
+    || document.hidden);
 }
 
 function clearAutoplayTimers() {
@@ -2463,7 +2693,7 @@ async function autoplayTick() {
   await autoplayAdvance();
 }
 
-/** 前进一张（到末尾就停）：顺序沿用列表口径（时间序 / 固定序） */
+/** 前进一张（到末尾就停）：顺序沿用当前列表（生成顺序 + 即时预览插入） */
 async function autoplayAdvance() {
   const job = state.viewer.job;
   if (!job) return stopAutoplay("请先选择对比图目录");
@@ -2658,9 +2888,28 @@ function updateCompareOrientation() {
   if (cmp.dataset.orient !== orient) cmp.dataset.orient = orient;
 }
 
+/** 生成图（target）相对上一条记录是否有更新（重生成完成 / 文件被替换） */
+function targetUpdated(prev, next) {
+  if (!next || !next.has_target) return false;
+  if (!prev) return true;
+  return prev.target_name !== next.target_name
+    || Math.round((prev.target_mtime || 0) * 1000)
+       !== Math.round((next.target_mtime || 0) * 1000);
+}
+
+/** 新生成图已送达画面时，若正处在「只看原图」（隐藏了生成图一侧），
+ *  屏幕上根本看不到新图——自动切到「只看生成图」，让新图立刻可见。
+ *  返回是否发生了切换。 */
+function revealGeneratedOutput() {
+  if (state.compareSolo !== "input") return false;
+  setCompareSolo("output", { quiet: true });
+  toast("新生成图已更新：已切到「只看生成图」展示新图 · 再次双击或 Esc 恢复双图", "ok", 3200);
+  return true;
+}
+
 /** 双击对比图：只看这一张（隐藏另一侧），再次双击同一张或 Esc 还原。
  *  上下切图、自动播放、即时预览等照常工作，切到新的一组仍保持单图展示。 */
-function setCompareSolo(side) {
+function setCompareSolo(side, { quiet = false } = {}) {
   const cmp = $("compare");
   if (!cmp) return;
   const next = (side === "input" || side === "output") ? side : "";
@@ -2669,12 +2918,14 @@ function setCompareSolo(side) {
   if (next) cmp.dataset.solo = next;
   else delete cmp.dataset.solo;
   resetImageZooms();
-  if (next) {
-    toast(next === "input"
-      ? "只看原图（已隐藏生成图）· 再次双击或 Esc 恢复双图"
-      : "只看生成图（已隐藏原图）· 再次双击或 Esc 恢复双图", "info", 2600);
-  } else {
-    toast("已恢复双图对比", "info", 1800);
+  if (!quiet) {
+    if (next) {
+      toast(next === "input"
+        ? "只看原图（已隐藏生成图）· 再次双击或 Esc 恢复双图"
+        : "只看生成图（已隐藏原图）· 再次双击或 Esc 恢复双图", "info", 2600);
+    } else {
+      toast("已恢复双图对比", "info", 1800);
+    }
   }
 }
 
@@ -2928,7 +3179,7 @@ function vlRender(force = false) {
       node._py = y;
       node.style.transform = `translate3d(0, ${y}px, 0)`;
     }
-    // 排序切换 / 列表增删后序号会变，复用节点时同步刷新
+    // 列表增删 / 顺序变化后序号会变，复用节点时同步刷新
     const no = pairOrdinal(p, i);
     if (node._no !== no) {
       node._no = no;
@@ -3413,11 +3664,11 @@ async function applyBrowseTarget({ persist = true, reload = true } = {}) {
   }
 
   state.pairs = null;
-  state.pairsRaw = null;
   state.pairsJob = null;
   state.viewing = null;
   state.anchor = null;
   state.overlayName = "";
+  state.livePins = [];
   state.lastPairKey = "";
   state.pairListSig = "";
 
@@ -3490,6 +3741,13 @@ async function applyDroppedPath(input, path) {
   path = normalizeFolderPath(path);
   if (!path) return;
   input.value = path;
+  if (id === "queue-in-folder" || id === "queue-out-folder") {
+    toast("已填入文件夹路径", "ok", 2200);
+    if (id === "queue-in-folder" && !$("queue-out-folder").value.trim()) {
+      $("queue-out-folder").focus();
+    }
+    return;
+  }
   if (id === "browse-path") {
     state.viewer.custom = path;
     if (browseMode() !== "custom") state.viewer.mode = "custom";
@@ -3675,15 +3933,19 @@ function openDirModal(target) {
   const titles = {
     input: "选择输入文件夹",
     output: "选择输出文件夹",
+    "queue-input": "选择队列输入文件夹",
+    "queue-output": "选择队列输出文件夹",
     "comfy-input": "选择 ComfyUI input 文件夹",
     "control-pool": "选择统一原图库",
   };
   $("dir-modal-title").textContent = titles[target] || "选择文件夹";
   const current = target === "input" ? $("in-folder").value.trim()
     : target === "output" ? $("out-folder").value.trim()
-      : target === "comfy-input" ? $("comfy-input-folder").value.trim()
-        : target === "control-pool" ? $("control-pool-folder").value.trim()
-          : "";
+      : target === "queue-input" ? $("queue-in-folder").value.trim()
+        : target === "queue-output" ? $("queue-out-folder").value.trim()
+          : target === "comfy-input" ? $("comfy-input-folder").value.trim()
+            : target === "control-pool" ? $("control-pool-folder").value.trim()
+              : "";
   state.modalPath = current || "";
   $("dir-path").value = state.modalPath;
   $("dir-modal").classList.remove("hidden");
@@ -3790,6 +4052,13 @@ function chooseDir() {
   } else if (target === "output") {
     $("out-folder").value = path;
     onOutputCommitted();
+  } else if (target === "queue-input") {
+    $("queue-in-folder").value = path;
+    if (!$("queue-out-folder").value.trim()) $("queue-out-folder").focus();
+    toast("已填入队列输入文件夹", "info", 2000);
+  } else if (target === "queue-output") {
+    $("queue-out-folder").value = path;
+    toast("已填入队列输出文件夹", "info", 2000);
   } else if (target === "comfy-input") {
     $("comfy-input-folder").value = path;
     saveSoon();
@@ -3801,6 +4070,7 @@ function chooseDir() {
 
 function onOutputCommitted() {
   saveSoon();
+  updateFolderHints();
   updateBrowseUI();
   if (browseMode() === "custom") return;  // 自定义模式下不抢浏览目标
   if (!$("out-folder").value.trim()) return;
@@ -3809,26 +4079,65 @@ function onOutputCommitted() {
 
 /* ---------------- 提示词预设 ---------------- */
 
+/**
+ * 把预设词语追加到提示词末尾：预设是「闭眼」「异色瞳」这类短词，
+ * 不覆盖原提示词；已有同一词时不重复追加。
+ */
+function appendPromptTerm(current, term) {
+  const base = String(current || "").trim();
+  const word = String(term || "").trim();
+  if (!word) return base;
+  if (!base) return word;
+  const tokens = base.split(/[,，、;；]+/).map((s) => s.trim()).filter(Boolean);
+  if (tokens.includes(word)) return base;
+  const sep = /[,，、;；]\s*$/.test(base) ? ""
+    : (/[\u4e00-\u9fff]/.test(base) || /[\u4e00-\u9fff]/.test(word) ? "，" : ", ");
+  return base + sep + word;
+}
+
+function presetList(target) {
+  if (!state.config) return [];
+  return target === "req"
+    ? (state.config.keyword_presets || [])
+    : (state.config.presets || []);
+}
+
 function renderPresets(target) {
-  const box = $(target === "semi" ? "semi-presets" : "presets");
-  const presets = (state.config && state.config.presets) || [];
+  const box = $(target === "req" ? "req-presets" : "presets");
+  if (!box) return;
+  const presets = presetList(target);
   box.innerHTML = "";
   if (!presets.length) {
-    box.innerHTML = '<span class="empty">暂无预设，输入提示词后点「存为预设」</span>';
+    box.innerHTML = target === "req"
+      ? '<span class="empty">暂无词语预设，在上方输入词语后点「添加预设」</span>'
+      : '<span class="empty">暂无预设，输入提示词后点「存为预设」</span>';
     return;
   }
   for (const p of presets) {
     const chip = document.createElement("span");
     chip.className = "preset";
-    chip.title = p;
+    chip.title = target === "req"
+      ? `追加「${p}」到本次提示词后面`
+      : `使用预设「${p}」（替换当前提示词）`;
     const label = document.createElement("button");
     label.type = "button";
     label.className = "preset-label";
     label.textContent = p;
     label.addEventListener("click", () => {
-      if (target === "semi") {
-        $("semi-prompt").value = p;
+      if (target === "req") {
+        // 重生成弹窗：词语预设追加到本次提示词末尾
+        const field = $("req-prompt");
+        if (!field) return;
+        const before = String(field.value || "");
+        const next = appendPromptTerm(before, p);
+        if (next === before.trim()) {
+          toast(`提示词里已有「${p}」`, "warn", 1800);
+          return;
+        }
+        field.value = next;
+        field.focus();
       } else {
+        // 主页：整段替换提示词
         $("prompt").value = p;
         saveSoon();
       }
@@ -3841,7 +4150,7 @@ function renderPresets(target) {
     del.setAttribute("aria-label", `删除预设 ${p}`);
     del.addEventListener("click", (e) => {
       e.stopPropagation();
-      deletePreset(p);
+      deletePreset(target, p);
     });
     chip.append(label, del);
     box.appendChild(chip);
@@ -3849,196 +4158,51 @@ function renderPresets(target) {
 }
 
 async function addPreset(source) {
-  const text = (source === "semi" ? $("semi-prompt").value : $("prompt").value).trim();
-  if (!text) return toast("提示词为空，无法保存为预设", "warn");
-  if ((state.config.presets || []).includes(text)) {
+  // 重生成弹窗新增「追加词语」预设（从独立词语输入框读取，独立保存）；
+  // 主面板沿用整段提示词预设（prompt_presets.json）。
+  const isKeyword = source === "req";
+  const text = (isKeyword ? ($("req-preset-new") && $("req-preset-new").value || "")
+    : $("prompt").value).trim();
+  if (!text) return toast("预设内容为空，无法保存", "warn");
+  if (presetList(source).includes(text)) {
     return toast("这条预设已存在", "warn");
   }
+  const payload = { action: "add", text };
+  if (isKeyword) payload.kind = "keyword";
   try {
-    const d = await postJSON("/api/presets", { action: "add", text });
+    const d = await postJSON("/api/presets", payload);
     if (!d.ok) return toast(d.error || "保存预设失败", "err");
-    state.config.presets = d.presets;
-    renderPresets("main");
-    if (state.semiToken) renderPresets("semi");
-    toast("已保存为预设", "ok", 2200);
+    if (isKeyword) {
+      state.config.keyword_presets = d.keyword_presets;
+      if ($("req-preset-new")) $("req-preset-new").value = "";
+      if (state.reqAsk) renderPresets("req");
+    } else {
+      state.config.presets = d.presets;
+      renderPresets("main");
+    }
+    toast(isKeyword ? "已添加词语预设" : "已保存为预设", "ok", 2200);
   } catch (e) {
     toast("保存预设失败", "err");
   }
 }
 
-async function deletePreset(text) {
-  if (!window.confirm(`删除预设「${text}」？`)) return;
+async function deletePreset(target, text) {
+  const isKeyword = target === "req";
+  if (!window.confirm(`删除${isKeyword ? "词语" : ""}预设「${text}」？`)) return;
+  const payload = { action: "delete", text };
+  if (isKeyword) payload.kind = "keyword";
   try {
-    const d = await postJSON("/api/presets", { action: "delete", text });
+    const d = await postJSON("/api/presets", payload);
     if (!d.ok) return toast(d.error || "删除失败", "err");
-    state.config.presets = d.presets;
-    renderPresets("main");
-    if (state.semiToken) renderPresets("semi");
+    if (isKeyword) {
+      state.config.keyword_presets = d.keyword_presets;
+      if (state.reqAsk) renderPresets("req");
+    } else {
+      state.config.presets = d.presets;
+      renderPresets("main");
+    }
   } catch (e) {
     toast("删除预设失败", "err");
-  }
-}
-
-/* ---------------- 半自动确认 ---------------- */
-
-function openSemi(d) {
-  const semi = d.semi;
-  closeDrawer();
-  closeSidebar();
-  state.semiToken = semi.token;
-  state.semiPrevFocus = document.activeElement;
-
-  const completed = Math.min(Number(semi.next_index) || 0, Number(semi.total) || 0);
-  const total = Number(semi.total) || 0;
-  $("semi-title").textContent = completed >= total
-    ? "全部图片已完成"
-    : `第 ${completed}/${total} 张已完成`;
-  const currentName = (semi.last_result && semi.last_result.input_name)
-    || (d.last_result && d.last_result.input_name) || "";
-  $("semi-subtitle").textContent = currentName
-    ? `本次完成：${currentName} · 提示词修改会用于重新生成或后续图片`
-    : "检查本次结果，决定下一步；提示词修改会用于重新生成或后续图片";
-  $("semi-stats").textContent = `成功 ${d.success} · 失败 ${d.fail}`;
-
-  $("semi-prompt").value = semi.prompt || "";
-  renderPresets("semi");
-
-  const result = semi.last_result || d.last_result;
-  const outputFolder = d.output_folder
-    || (state.settings && state.settings.output_folder) || "";
-  const empty = $("semi-result-empty");
-  const figIn = $("semi-fig-in");
-  const figOut = $("semi-fig-out");
-  const imgIn = $("semi-img-in");
-  const imgOut = $("semi-img-out");
-  if (result && result.ok && result.output_name) {
-    figIn.classList.remove("hidden");
-    figOut.classList.remove("hidden");
-    empty.classList.add("hidden");
-    if (result.control_name) {
-      $("semi-cap-in").textContent = `原图 · ${result.control_name}`;
-      figIn.classList.remove("hidden");
-      loadImage(imgIn, imgURL(outputFolder, "control", result.control_name, result.control_mtime), {
-        widths: previewWidths("control"),
-        stream: !state.localClient,
-        onLoad: () => figIn.classList.remove("hidden"),
-        onFail: () => figIn.classList.add("hidden"),
-      });
-    } else {
-      cancelImageLoad(imgIn);
-      imgIn.removeAttribute("src");
-      figIn.classList.add("hidden");
-    }
-    $("semi-cap-out").textContent = `生成图 · ${result.output_name}`;
-    figOut.classList.remove("hidden");
-    loadImage(imgOut, imgURL(outputFolder, "target", result.output_name, result.output_mtime), {
-      widths: previewWidths("target"),
-      timeout: IMG_LOAD_TIMEOUT_TARGET,
-      stream: !state.localClient,
-      idleTimeout: IMG_STREAM_IDLE_TARGET,
-      onLoad: () => figOut.classList.remove("hidden"),
-      onFail: () => figOut.classList.add("hidden"),
-    });
-  } else {
-    cancelImageLoad(imgIn);
-    cancelImageLoad(imgOut);
-    imgIn.removeAttribute("src");
-    imgOut.removeAttribute("src");
-    figIn.classList.add("hidden");
-    figOut.classList.add("hidden");
-    empty.classList.remove("hidden");
-    empty.textContent = result
-      ? `本次生成失败：${result.message || "未知错误"}`
-      : "本次没有生成结果";
-  }
-
-  const nextFile = semi.next_file || "";
-  const nextImg = $("semi-next-img");
-  if (nextFile) {
-    $("semi-next-name").textContent = nextFile;
-    $("semi-next-after").textContent = semi.after_file
-      ? `之后：${semi.after_file}`
-      : "这是最后一张";
-    nextImg.classList.remove("hidden");
-    $("semi-next-empty").classList.add("hidden");
-    loadImage(nextImg, inputImgURL(nextFile, semi.next_mtime), {
-      stream: !state.localClient,
-      onLoad: () => {
-        nextImg.classList.remove("hidden");
-        $("semi-next-empty").classList.add("hidden");
-      },
-      onRetry: (n, max) => {
-        nextImg.classList.add("hidden");
-        const emptyBox = $("semi-next-empty");
-        emptyBox.textContent = `预览加载失败，正在自动重试…（${n}/${max}）`;
-        emptyBox.classList.remove("hidden");
-      },
-      onFail: () => {
-        nextImg.classList.add("hidden");
-        const emptyBox = $("semi-next-empty");
-        emptyBox.textContent = "预览加载失败，请稍后重试";
-        emptyBox.classList.remove("hidden");
-      },
-    });
-  } else {
-    cancelImageLoad(nextImg);
-    nextImg.removeAttribute("src");
-    nextImg.classList.add("hidden");
-    $("semi-next-empty").textContent = "没有更多图片";
-    $("semi-next-empty").classList.remove("hidden");
-    $("semi-next-name").textContent = "—";
-    $("semi-next-after").textContent = "没有更多待处理的图片";
-  }
-
-  $("btn-semi-next").textContent = completed >= total
-    ? "✓ 完成并结束"
-    : "✓ 满意，下一张";
-  setSemiButtonsDisabled(false);
-
-  $("semi-modal").classList.remove("hidden");
-  updateScrim();
-  setTimeout(() => $("semi-card").focus(), 40);
-}
-
-function closeSemi() {
-  state.semiToken = null;
-  $("semi-modal").classList.add("hidden");
-  updateScrim();
-  if (state.semiPrevFocus && document.contains(state.semiPrevFocus)) {
-    try { state.semiPrevFocus.focus(); } catch (e) { /* ignore */ }
-  }
-  state.semiPrevFocus = null;
-}
-
-function setSemiButtonsDisabled(disabled) {
-  for (const id of ["btn-semi-retry", "btn-semi-next", "btn-semi-stop"]) {
-    $(id).disabled = disabled;
-  }
-}
-
-async function semiDecide(action) {
-  if (!state.semiToken) return;
-  const prompt = $("semi-prompt").value;
-  setSemiButtonsDisabled(true);
-  try {
-    const d = await postJSON("/api/semi", { action, prompt });
-    if (!d.ok) {
-      setSemiButtonsDisabled(false);
-      return toast(d.error || "提交失败", "err");
-    }
-    // 防止轮询在后台清掉 waiting 之前把弹窗重新打开
-    state.suppressSemiToken = state.semiToken;
-    // 与原逻辑一致：对话框里的提示词会写回主界面
-    $("prompt").value = prompt;
-    if (state.settings) state.settings.prompt = prompt;
-    closeSemi();
-    if (action === "retry") toast("正在重新生成当前图片…", "warn");
-    else if (action === "next") toast("继续下一张", "ok", 2000);
-    else toast("正在停止…", "warn");
-    pollStatusNow();
-  } catch (e) {
-    setSemiButtonsDisabled(false);
-    toast("提交失败，请检查服务端连接", "err");
   }
 }
 
@@ -4089,7 +4253,7 @@ function toggleSidebar() {
 function updateScrim() {
   const any = state.sidebarOpen || state.drawerOpen;
   $("scrim").classList.toggle("show", any);
-  document.body.classList.toggle("modal-open", any || state.dirOpen || !!state.semiToken || !!state.delAsk || !!state.reqAsk);
+  document.body.classList.toggle("modal-open", any || state.dirOpen || !!state.delAsk || !!state.reqAsk);
 }
 
 function toggleImmersive(force) {
@@ -4281,16 +4445,6 @@ function initLightbox() {
   // 全屏预览内保留滚轮缩放与放大后的拖动平移
   setupImageZoom($("lightbox-img"));
 
-  // 半自动确认图与下一张预览仍支持双击全屏
-  for (const id of ["semi-img-in", "semi-img-out", "semi-next-img"]) {
-    const img = $(id);
-    if (!img) continue;
-    img.addEventListener("dblclick", (e) => {
-      if (!img.getAttribute("src")) return;
-      e.preventDefault();
-      openLightbox(img);
-    });
-  }
   // 主对比图双击：只看这一张（隐藏隔壁那张），再双击还原
   for (const [id, side] of [["img-input", "input"], ["img-output", "output"]]) {
     const img = $(id);
@@ -4517,18 +4671,32 @@ function bindEvents() {
   for (const btn of document.querySelectorAll("[data-browse]")) {
     btn.addEventListener("click", () => openDirModal(btn.dataset.browse));
   }
+  $("btn-queue-add").addEventListener("click", addFolderQueue);
+  $("folder-queue-list").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-queue-index]");
+    if (!btn) return;
+    removeFolderQueue(Number(btn.dataset.queueIndex));
+  });
+  for (const id of ["queue-in-folder", "queue-out-folder"]) {
+    $(id).addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); addFolderQueue(); }
+    });
+  }
   $("in-folder").addEventListener("input", () => {
     clearTimeout(state.folderTimer);
     state.folderTimer = setTimeout(refreshInputCount, 400);
+    updateFolderHints();
     saveSoon();
   });
   $("in-folder").addEventListener("change", () => {
     clearTimeout(state.folderTimer);
     refreshInputCount();
+    updateFolderHints();
     saveSoon();
   });
   $("out-folder").addEventListener("input", () => {
     saveSoon();
+    updateFolderHints();
     updateBrowseUI();
   });
   $("out-folder").addEventListener("change", onOutputCommitted);
@@ -4552,10 +4720,6 @@ function bindEvents() {
   $("chk-shuffle").addEventListener("change", onShuffleChanged);
 
   // 模型与参数
-  $("mode").addEventListener("change", () => {
-    $("rail-mode-label").textContent = $("mode").value;
-    saveSoon();
-  });
   $("workflow").addEventListener("change", () => {
     applyWorkflowUI({ preferSaved: false });
     saveSoon();
@@ -4583,6 +4747,13 @@ function bindEvents() {
   $("btn-resume").addEventListener("click", resumeRun);
   $("btn-stop").addEventListener("click", stopRun);
   $("dock-action").addEventListener("click", () => {
+    const d = state.lastStatus || {};
+    // 仅插队重生成期间底部按钮是「开始」：点击把批量任务排队
+    if (d.running && d.priority_only && !d.queued_batch && !d.stopping) {
+      startRun();
+      return;
+    }
+    if (d.queued_batch) return;
     if (state.phase === "running") pauseRun();
     else if (state.phase === "paused") resumeRun();
     else if (state.phase === "idle") startRun();
@@ -4615,11 +4786,6 @@ function bindEvents() {
     const atLatest = latest.name === before;
     toast(atLatest ? "已是最新一张" : `已跳到最新：${latest.name}`,
       atLatest ? "warn" : "ok", 2200);
-  });
-  $("chk-follow").addEventListener("change", () => {
-    // 勾选 = 列表按生成时间排序；取消 = 固定（哈希）浏览顺序。
-    // 只切列表口径，当前看的那一组不换，也不跳最新。
-    setOrderMode($("chk-follow").checked);
   });
   $("chk-live")?.addEventListener("change", () => {
     setLivePreview($("chk-live").checked);
@@ -4731,11 +4897,7 @@ function bindEvents() {
     closeRequeueConfirm();
     toast("已取消重生成", "warn", 2400);
   });
-
-  // 半自动
-  $("btn-semi-retry").addEventListener("click", () => semiDecide("retry"));
-  $("btn-semi-next").addEventListener("click", () => semiDecide("next"));
-  $("btn-semi-stop").addEventListener("click", () => semiDecide("stop"));
+  $("btn-req-preset-add").addEventListener("click", () => addPreset("req"));
 
   // 键盘
   document.addEventListener("keydown", (e) => {
@@ -4782,10 +4944,47 @@ function bindEvents() {
 
     // 重生成确认框：同样独占键盘，只有 确定 / 取消 / ↑↓ 切图 能让它消失
     if (state.reqAsk) {
+      const tgt = e.target;
+      const typing = !!(tgt && (tgt.tagName === "TEXTAREA" || tgt.tagName === "INPUT"));
+      const modalBtn = tgt && tgt.closest ? tgt.closest("#req-modal button") : null;
+      // 弹窗里除 确认/取消 以外的按钮（预设项、添加预设、删除预设）
+      const actionBtn = !!(modalBtn && modalBtn.id !== "btn-req-ok"
+        && modalBtn.id !== "btn-req-cancel");
       if (e.key === "Escape") {
         e.preventDefault();
         closeRequeueConfirm();
         toast("已取消重生成", "warn", 2400);
+        return;
+      }
+      // Tab 在弹窗内部的输入框 / 预设 / 按钮之间循环，焦点不跑到背后界面
+      if (e.key === "Tab" && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        const list = Array.from(document.querySelectorAll(
+          "#req-modal textarea, #req-modal input, #req-modal button"))
+          .filter((el) => !el.disabled && el.offsetParent !== null);
+        if (!list.length) return;
+        const cur = list.indexOf(document.activeElement);
+        const dir = e.shiftKey ? -1 : 1;
+        const next = list[cur < 0
+          ? (dir > 0 ? 0 : list.length - 1)
+          : (cur + dir + list.length) % list.length];
+        next.focus();
+        return;
+      }
+      // 在输入框内：正常打字 / 换行 / 方向键，不触发确认或切图
+      if (typing) {
+        if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
+          e.preventDefault();
+          if (!e.repeat) confirmRequeuePrompt();
+        } else if (tgt.id === "req-preset-new" && e.key === "Enter"
+                   && !e.ctrlKey && !e.metaKey) {
+          e.preventDefault();
+          if (!e.repeat) addPreset("req");
+        }
+        return;
+      }
+      // 焦点在预设等辅助按钮上：空格 / 回车按原生方式触发该按钮
+      if (actionBtn && (e.key === " " || e.code === "Space" || e.key === "Enter")) {
         return;
       }
       if (e.key === " " || e.code === "Space" || e.key === "Enter") {
@@ -4800,13 +4999,6 @@ function bindEvents() {
         if (now - state.navLast < 140) return;
         state.navLast = now;
         navigate(e.key === "ArrowUp" ? -1 : 1);
-        return;
-      }
-      // Tab 只在「取消 / 确认重生成」之间循环
-      if (e.key === "Tab" && !e.ctrlKey && !e.metaKey) {
-        e.preventDefault();
-        const cur = document.activeElement && document.activeElement.id;
-        $(cur === "btn-req-cancel" ? "btn-req-ok" : "btn-req-cancel").focus();
         return;
       }
       e.preventDefault();
@@ -4841,7 +5033,7 @@ function bindEvents() {
     if (e.key === "Tab"
         && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
         && !isEditable(e.target)
-        && !state.dirOpen && !state.semiToken
+        && !state.dirOpen
         && !state.drawerOpen && !state.sidebarOpen) {
       e.preventDefault();
       toggleImmersive();
@@ -4853,7 +5045,7 @@ function bindEvents() {
     if ((e.key === " " || e.code === "Space")
         && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
         && !isEditable(e.target)
-        && !state.dirOpen && !state.semiToken && !state.drawerOpen) {
+        && !state.dirOpen && !state.drawerOpen) {
       // 阻止页面滚动，也阻止「空格点击聚焦中的按钮」造成双触发
       e.preventDefault();
       if (e.repeat) return;   // 长按连发不算确认，防误触
@@ -4867,7 +5059,7 @@ function bindEvents() {
     if ((e.key === "ArrowUp" || e.key === "ArrowDown")
         && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
         && !isEditable(e.target)
-        && !state.dirOpen && !state.semiToken && !state.drawerOpen) {
+        && !state.dirOpen && !state.drawerOpen) {
       if (!state.viewer.job) return;
       e.preventDefault();
       if (state.pairState && state.pairState.count === 0) return;
@@ -4885,7 +5077,7 @@ function bindEvents() {
     if (e.key === "Backspace"
         && !e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey
         && !isEditable(e.target)
-        && !state.dirOpen && !state.semiToken && !state.drawerOpen) {
+        && !state.dirOpen && !state.drawerOpen) {
       e.preventDefault();
       if (!e.repeat) armDeleteCurrent();
       return;
